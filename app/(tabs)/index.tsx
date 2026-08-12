@@ -1,98 +1,831 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+import { Feather, FontAwesome5 } from '@expo/vector-icons';
+import { Picker } from '@react-native-picker/picker';
+import { router, useFocusEffect } from 'expo-router';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Dimensions,
+  FlatList,
+  Modal,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { apiFetch, ErroAutenticacao, logout } from '../../services/api';
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+const { width } = Dimensions.get('window');
+const CARD_SIZE = (width - 40) / 2;
+const DEBOUNCE_BUSCA_MS = 400;
+
+// --- INTERFACES ---
+interface Categoria {
+  id: number;
+  nome: string;
+  icone: string;
+}
+
+interface Produto {
+  id: number;
+  sku: string;
+  nome: string;
+  cor: string;
+  tamanho: string;
+  qtd: number;
+  categoria_id?: number;
+  personalizada?: boolean;
+  descricao_personalizacao?: string;
+}
+
+interface ProdutoAgrupado {
+  nome: string;
+  skuBase: string;
+  personalizada: boolean;
+  variacoes: Produto[];
+}
+
+interface OpcaoModelo {
+  sku: string;
+  nome: string;
+}
+
+const ORDEM_LETRAS: Record<string, number> = {
+  PP: 1, P: 2, M: 3, G: 4, GG: 5, XG: 6, EXG: 7,
+};
+
+// --- FUNÇÕES PURAS (fora do componente: não recriam a cada render) ---
+const extrairNumeroDoSku = (sku: string): number => {
+  const match = sku.match(/(\d+)/g);
+  if (!match) return 0;
+  return parseInt(match[match.length - 1], 10);
+};
+
+const agruparEOrdenarProdutos = (listaProdutos: Produto[]): ProdutoAgrupado[] => {
+  const mapa = new Map<string, ProdutoAgrupado>();
+
+  listaProdutos.forEach((p) => {
+    const skuBase = p.sku ? p.sku.split('-')[0] : 'SEM-REF';
+    if (!mapa.has(skuBase)) {
+      mapa.set(skuBase, {
+        nome: p.nome,
+        skuBase,
+        personalizada: !!p.personalizada,
+        variacoes: [],
+      });
+    }
+    mapa.get(skuBase)?.variacoes.push(p);
+  });
+
+  const listaAgrupada = Array.from(mapa.values());
+
+  // Ordena os grupos pelo número extraído do SKU; quando o número é igual
+  // (ou inexistente em ambos), usa o nome como critério de desempate para
+  // manter a ordem estável e previsível.
+  listaAgrupada.sort((a, b) => {
+    const numA = extrairNumeroDoSku(a.skuBase);
+    const numB = extrairNumeroDoSku(b.skuBase);
+    if (numA !== numB) return numA - numB;
+    return a.nome.localeCompare(b.nome);
+  });
+
+  listaAgrupada.forEach((produto) => {
+    produto.variacoes.sort((a, b) => {
+      const tamA = a.tamanho ? a.tamanho.toUpperCase().trim() : '';
+      const tamB = b.tamanho ? b.tamanho.toUpperCase().trim() : '';
+      const numA = parseInt(tamA, 10);
+      const numB = parseInt(tamB, 10);
+
+      if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+      if (isNaN(numA) && isNaN(numB)) {
+        const pesoA = ORDEM_LETRAS[tamA] || 99;
+        const pesoB = ORDEM_LETRAS[tamB] || 99;
+        if (pesoA !== pesoB) return pesoA - pesoB;
+        return (a.cor || '').localeCompare(b.cor || '');
+      }
+      return !isNaN(numA) ? 1 : -1;
+    });
+  });
+
+  return listaAgrupada;
+};
+
+// Extrai uma mensagem de erro amigável, com fallback padrão.
+const mensagemDeErro = (error: unknown, fallback: string): string =>
+  error instanceof Error && error.message ? error.message : fallback;
 
 export default function HomeScreen() {
-  return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
+  // --- ESTADOS DA TELA ---
+  const [categorias, setCategorias] = useState<Categoria[]>([]);
+  const [produtosAgrupados, setProdutosAgrupados] = useState<ProdutoAgrupado[]>([]);
+  const [carregando, setCarregando] = useState<boolean>(true);
 
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
+  // Controle de Filtros/Navegação
+  const [termoBusca, setTermoBusca] = useState<string>('');
+  const [categoriaSelecionada, setCategoriaSelecionada] = useState<number | null>(null);
+  const [nomeCategoriaSelecionada, setNomeCategoriaSelecionada] = useState<string>('');
+  const [emBusca, setEmBusca] = useState<boolean>(false);
+  const [skuExpandido, setSkuExpandido] = useState<string | null>(null);
+
+  // --- ESTADOS DO MODAL DE MOVIMENTAÇÃO ---
+  const [modalVisivel, setModalVisivel] = useState<boolean>(false);
+  const [tipoOperacao, setTipoOperacao] = useState<'VENDA' | 'DEVOLUCAO'>('VENDA');
+  const [quantidadeInformada, setQuantidadeInformada] = useState<string>('1');
+  const [carregandoOpcoes, setCarregandoOpcoes] = useState<boolean>(false);
+
+  // Opções dinâmicas para o Modal
+  const [opcoesModelos, setOpcoesModelos] = useState<OpcaoModelo[]>([]);
+  const [opcoesCores, setOpcoesCores] = useState<string[]>([]);
+  const [opcoesTamanhos, setOpcoesTamanhos] = useState<string[]>([]);
+
+  // Seleções do formulário do Modal
+  const [skuSelecionado, setSkuSelecionado] = useState<string>('');
+  const [corSelecionada, setCorSelecionada] = useState<string>('');
+  const [tamanhoSelecionado, setTamanhoSelecionado] = useState<string>('');
+
+  // Ref para o debounce da busca (não precisa causar re-render)
+  const timeoutBuscaRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // --- WRAPPER CENTRAL DE CHAMADAS À API ---
+  // Concentra o padrão repetido de: tratar ErroAutenticacao fazendo logout,
+  // ou reportar outros erros via Alert. Evita duplicar o mesmo try/catch
+  // em cada função de carregamento.
+  const chamarApi = useCallback(
+    async <T,>(
+      execucao: () => Promise<T>,
+      opcoes?: { mensagemErro?: string; silencioso?: boolean }
+    ): Promise<T | undefined> => {
+      try {
+        return await execucao();
+      } catch (error) {
+        if (error instanceof ErroAutenticacao) {
+          await logout();
+          router.replace('/login');
+          return undefined;
+        }
+        if (!opcoes?.silencioso) {
+          Alert.alert('Erro', mensagemDeErro(error, opcoes?.mensagemErro ?? 'Falha na comunicação com o servidor.'));
+        } else {
+          console.error(opcoes?.mensagemErro ?? 'Erro na API:', error);
+        }
+        return undefined;
+      }
+    },
+    []
+  );
+
+  // --- CARREGAMENTO INICIAL ---
+  const carregarCategorias = useCallback(async () => {
+    setCarregando(true);
+    const dados = await chamarApi(() => apiFetch('/categorias'), {
+      mensagemErro: 'Não foi possível carregar as categorias',
+    });
+    if (dados) setCategorias(dados as Categoria[]);
+    setCarregando(false);
+  }, [chamarApi]);
+
+  useFocusEffect(
+    useCallback(() => {
+      carregarCategorias();
+    }, [carregarCategorias])
+  );
+
+  // --- FILTROS DE PESQUISA E CATEGORIA ---
+  const selecionarCategoria = useCallback(
+    async (categoriaId: number, nomeCategoria: string) => {
+      setCarregando(true);
+      setCategoriaSelecionada(categoriaId);
+      setNomeCategoriaSelecionada(nomeCategoria);
+      setTermoBusca('');
+      setEmBusca(false);
+
+      const dados = await chamarApi(() => apiFetch(`/produtos/categoria/${categoriaId}`), {
+        mensagemErro: 'Não foi possível carregar os produtos',
+      });
+      if (dados) setProdutosAgrupados(agruparEOrdenarProdutos(dados as Produto[]));
+      setCarregando(false);
+    },
+    [chamarApi]
+  );
+
+  const buscarProdutos = useCallback(
+    async (termo: string) => {
+      setCarregando(true);
+      setEmBusca(true);
+      setCategoriaSelecionada(null);
+
+      const dados = await chamarApi(() => apiFetch(`/produtos/busca/${encodeURIComponent(termo)}`), {
+        mensagemErro: 'Erro ao buscar produtos',
+      });
+      if (dados) setProdutosAgrupados(agruparEOrdenarProdutos(dados as Produto[]));
+      setCarregando(false);
+    },
+    [chamarApi]
+  );
+
+  const voltarParaCategorias = useCallback(() => {
+    if (timeoutBuscaRef.current) clearTimeout(timeoutBuscaRef.current);
+    setTermoBusca('');
+    setCategoriaSelecionada(null);
+    setNomeCategoriaSelecionada('');
+    setEmBusca(false);
+    setProdutosAgrupados([]);
+  }, []);
+
+  // Atualiza o texto imediatamente (para o campo responder ao toque),
+  // mas só dispara a chamada à API depois que o usuário parar de digitar.
+  const executarBusca = useCallback(
+    (termo: string) => {
+      setTermoBusca(termo);
+
+      if (timeoutBuscaRef.current) clearTimeout(timeoutBuscaRef.current);
+
+      if (!termo.trim()) {
+        voltarParaCategorias();
+        return;
+      }
+
+      timeoutBuscaRef.current = setTimeout(() => {
+        buscarProdutos(termo.trim());
+      }, DEBOUNCE_BUSCA_MS);
+    },
+    [buscarProdutos, voltarParaCategorias]
+  );
+
+  // --- MODAL DE MOVIMENTAÇÃO DE ESTOQUE ---
+  const carregarCoresETamanhos = useCallback(
+    async (sku: string) => {
+      const resultado = await chamarApi(
+        () =>
+          Promise.all([
+            apiFetch(`/opcoes/cores?sku=${encodeURIComponent(sku)}`),
+            apiFetch(`/opcoes/tamanhos?sku=${encodeURIComponent(sku)}`),
+          ]),
+        { mensagemErro: 'Erro ao carregar variações', silencioso: true }
+      );
+
+      if (!resultado) return;
+      const [cores, tamanhos] = resultado as [string[], string[]];
+
+      setOpcoesCores(cores);
+      setCorSelecionada(cores[0] || '');
+
+      setOpcoesTamanhos(tamanhos);
+      setTamanhoSelecionado(tamanhos[0] || '');
+    },
+    [chamarApi]
+  );
+
+  const carregarOpcoesModelos = useCallback(async () => {
+    setCarregandoOpcoes(true);
+    const dados = await chamarApi(() => apiFetch('/opcoes/modelos'), {
+      mensagemErro: 'Erro ao carregar modelos',
+      silencioso: true,
+    });
+    if (dados) {
+      // Ordena os modelos pela parte numérica do SKU (ex: JMM021 antes de JMM042),
+      // com desempate pelo nome quando o número for igual ou inexistente.
+      const modelos = (dados as OpcaoModelo[])
+        .slice()
+        .sort((a, b) => {
+          const numA = extrairNumeroDoSku(a.sku);
+          const numB = extrairNumeroDoSku(b.sku);
+          if (numA !== numB) return numA - numB;
+          return a.nome.localeCompare(b.nome);
+        });
+
+      setOpcoesModelos(modelos);
+      if (modelos.length > 0) {
+        setSkuSelecionado(modelos[0].sku);
+        await carregarCoresETamanhos(modelos[0].sku);
+      }
+    }
+    setCarregandoOpcoes(false);
+  }, [chamarApi, carregarCoresETamanhos]);
+
+  const abrirModalMovimentacao = useCallback(() => {
+    setQuantidadeInformada('1');
+    setTipoOperacao('VENDA');
+    setModalVisivel(true);
+    carregarOpcoesModelos();
+  }, [carregarOpcoesModelos]);
+
+  const handleModeloChange = useCallback(
+    (sku: string) => {
+      setSkuSelecionado(sku);
+      carregarCoresETamanhos(sku);
+    },
+    [carregarCoresETamanhos]
+  );
+
+  const salvarMovimentacaoEstoque = useCallback(async () => {
+    const qtdDigitada = parseInt(quantidadeInformada, 10);
+    if (isNaN(qtdDigitada) || qtdDigitada <= 0) {
+      Alert.alert('Aviso', 'Insira uma quantidade válida.');
+      return;
+    }
+
+    // Busca (ou cria, se for a primeira movimentação dessa variação) a linha
+    // de estoque direto no backend, em vez de depender da lista já carregada.
+    const produtoEncontrado = await chamarApi(
+      () =>
+        apiFetch(
+          `/estoque/variacao?sku=${encodeURIComponent(skuSelecionado)}&cor=${encodeURIComponent(
+            corSelecionada
+          )}&tamanho=${encodeURIComponent(tamanhoSelecionado)}`
+        ),
+      { mensagemErro: 'Não foi possível localizar essa variação no estoque.' }
+    ) as Produto | undefined;
+
+    if (!produtoEncontrado) return;
+
+    let novaQuantidade = produtoEncontrado.qtd;
+    if (tipoOperacao === 'VENDA') {
+      if (produtoEncontrado.qtd < qtdDigitada) {
+        Alert.alert(
+          'Saldo Insuficiente',
+          `Você não pode vender ${qtdDigitada} unidade(s). Saldo atual: ${produtoEncontrado.qtd}`
+        );
+        return;
+      }
+      novaQuantidade = produtoEncontrado.qtd - qtdDigitada;
+    } else {
+      novaQuantidade = produtoEncontrado.qtd + qtdDigitada;
+    }
+
+    const produtoParaAtualizar = produtoEncontrado;
+
+    const executarAtualizacao = async () => {
+      const resultado = await chamarApi(
+        () =>
+          apiFetch(`/produtos/${produtoParaAtualizar.id}/quantidade`, {
+            method: 'PUT',
+            body: JSON.stringify({ qtd: novaQuantidade }),
+          }),
+        { mensagemErro: 'Falha na comunicação com o servidor.' }
+      );
+
+      if (resultado === undefined) return;
+
+      Alert.alert('Sucesso', 'Estoque atualizado com sucesso!');
+      setModalVisivel(false);
+      if (categoriaSelecionada) {
+        selecionarCategoria(categoriaSelecionada, nomeCategoriaSelecionada);
+      } else if (emBusca) {
+        buscarProdutos(termoBusca);
+      }
+    };
+
+    const acaoTexto = tipoOperacao === 'VENDA' ? 'remover' : 'adicionar';
+
+    Alert.alert(
+      'Confirmar Movimentação',
+      `Deseja ${acaoTexto} ${qtdDigitada} unidade(s) de ${produtoEncontrado.nome} (${corSelecionada} - ${tamanhoSelecionado})?\n\nEstoque atual: ${produtoEncontrado.qtd} ➔ Novo estoque: ${novaQuantidade}`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Confirmar',
+          style: tipoOperacao === 'VENDA' ? 'destructive' : 'default',
+          onPress: executarAtualizacao,
+        },
+      ]
+    );
+  }, [
+    quantidadeInformada,
+    skuSelecionado,
+    corSelecionada,
+    tamanhoSelecionado,
+    tipoOperacao,
+    chamarApi,
+    categoriaSelecionada,
+    nomeCategoriaSelecionada,
+    emBusca,
+    termoBusca,
+    selecionarCategoria,
+    buscarProdutos,
+  ]);
+
+  // --- RENDERIZAÇÃO DOS CARDS DE PRODUTO ---
+  const alternarExpansao = useCallback((skuBase: string) => {
+    setSkuExpandido((atual) => (atual === skuBase ? null : skuBase));
+  }, []);
+
+  const renderItemAgrupado = useCallback(
+    ({ item }: { item: ProdutoAgrupado }) => {
+      const aberto = skuExpandido === item.skuBase;
+      const temEstoqueBaixo = item.variacoes.some((v) => v.qtd <= 1);
+      const tamanhosCriticos = Array.from(
+        new Set(item.variacoes.filter((v) => v.qtd <= 1).map((v) => v.tamanho))
+      ).join(', ');
+
+      return (
+        <View
+          style={[
+            styles.card,
+            item.personalizada && styles.cardPersonalizado,
+            { borderLeftColor: temEstoqueBaixo ? '#d32f2f' : '#e0e0e0' },
+          ]}
+        >
+          <TouchableOpacity
+            style={styles.headerProdutoClick}
+            onPress={() => alternarExpansao(item.skuBase)}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`${item.nome}, referência ${item.skuBase}`}
+          >
+            <View style={styles.infoContainer}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <Text style={styles.sku}>Ref: {item.skuBase}</Text>
+                {temEstoqueBaixo && (
+                  <View style={styles.badgeAlertaGeral}>
+                    <Feather name="alert-triangle" size={10} color="#c62828" style={{ marginRight: 2 }} />
+                    <Text style={styles.txtAlertaGeral}>ESTOQUE BAIXO ({tamanhosCriticos})</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={styles.nome}>{item.nome}</Text>
+              <Text style={styles.subtituloVariacoes}>{item.variacoes.length} variações disponíveis</Text>
+            </View>
+            <Feather name={aberto ? 'chevron-up' : 'chevron-down'} size={20} color="#888" />
+          </TouchableOpacity>
+
+          {aberto && (
+            <View style={styles.containerVariacoes}>
+              <View style={styles.headerTabela}>
+                <Text style={[styles.txtHeader, { flex: 2 }]}>Cor / Tamanho</Text>
+                <Text style={[styles.txtHeader, { flex: 1, textAlign: 'right' }]}>Qtd Saldo</Text>
+              </View>
+
+              {item.variacoes.map((v) => {
+                const estoqueBaixo = v.qtd <= 1;
+                return (
+                  <View key={v.id} style={styles.linhaVariacao}>
+                    <View style={{ flex: 2 }}>
+                      <Text style={[styles.txtVariacaoInfo, estoqueBaixo && styles.txtVariacaoCritica]}>
+                        {v.cor} / <Text style={{ fontWeight: 'bold' }}>{v.tamanho}</Text>
+                      </Text>
+                      <Text style={styles.txtSkuEspecifico}>{v.sku}</Text>
+                      {v.personalizada && v.descricao_personalizacao && (
+                        <View style={styles.boxDescricaoEstoque}>
+                          <Text style={styles.textoDescricaoEstoque}>{v.descricao_personalizacao}</Text>
+                        </View>
+                      )}
+                    </View>
+                    <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                      <View style={[styles.etiqueta, estoqueBaixo ? styles.etiquetaBaixo : styles.etiquetaNormal]}>
+                        <Text style={[styles.txtEtiqueta, estoqueBaixo ? styles.txtBaixo : styles.txtNormal]}>
+                          {v.qtd} und {estoqueBaixo && <Feather name="alert-circle" size={11} color="#c62828" />}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      );
+    },
+    [skuExpandido, alternarExpansao]
+  );
+
+  const subtitulo = useMemo(() => {
+    if (emBusca) return `Resultados para "${termoBusca}"`;
+    if (categoriaSelecionada) return nomeCategoriaSelecionada;
+    return 'Estoque Atual';
+  }, [emBusca, termoBusca, categoriaSelecionada, nomeCategoriaSelecionada]);
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="dark-content" backgroundColor="#f8f9fa" />
+
+      {/* HEADER DA TELA */}
+      <View style={styles.header}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Sair"
+          onPress={async () => {
+            await logout();
+            router.replace('/login');
+          }}
+        >
+          <Feather name="log-out" size={22} color="#888" />
+        </TouchableOpacity>
+        <View style={{ alignItems: 'center' }}>
+          <Text style={styles.headerTitle}>Augustus Couros</Text>
+          <Text style={styles.headerSubtitle}>{subtitulo}</Text>
+        </View>
+        <TouchableOpacity
+          style={styles.btnAdicionarHeader}
+          onPress={abrirModalMovimentacao}
+          accessibilityRole="button"
+          accessibilityLabel="Registrar movimentação de estoque"
+        >
+          <Feather name="plus" size={24} color="#b1853a" />
+        </TouchableOpacity>
+      </View>
+
+      {/* BARRA DE PESQUISA */}
+      <View style={styles.searchContainer}>
+        <Feather name="search" size={18} color="#888" />
+        <TextInput
+          style={styles.searchInput}
+          placeholder="Buscar por nome, SKU, cor..."
+          value={termoBusca}
+          onChangeText={executarBusca}
+          autoCapitalize="none"
+          accessibilityLabel="Campo de busca de produtos"
+        />
+        {termoBusca ? (
+          <TouchableOpacity onPress={voltarParaCategorias} accessibilityLabel="Limpar busca">
+            <Feather name="x" size={18} color="#888" />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+
+      {/* RENDERIZAÇÃO CONTEXTUAL DA TELA */}
+      {carregando ? (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color="#b1853a" />
+        </View>
+      ) : categoriaSelecionada || emBusca ? (
+        <View style={{ flex: 1 }}>
+          <TouchableOpacity style={styles.voltarBotao} onPress={voltarParaCategorias}>
+            <Feather name="chevron-left" size={20} color="#b1853a" />
+            <Text style={styles.voltarTexto}>Voltar às Categorias</Text>
+          </TouchableOpacity>
+
+          <FlatList
+            data={produtosAgrupados}
+            keyExtractor={(item) => item.skuBase}
+            renderItem={renderItemAgrupado}
+            contentContainerStyle={styles.lista}
+            ListEmptyComponent={<Text style={styles.txtVazio}>Nenhum produto encontrado nesta categoria.</Text>}
+          />
+        </View>
+      ) : (
+        <ScrollView style={{ flex: 1 }}>
+          <View style={styles.gridContainer}>
+            {categorias.map((cat) => (
+              <TouchableOpacity
+                key={cat.id}
+                style={styles.categoryCard}
+                onPress={() => selecionarCategoria(cat.id, cat.nome)}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={`Categoria ${cat.nome}`}
+              >
+                <View style={styles.iconCircle}>
+                  <FontAwesome5 name={(cat.icone as any) || 'boxes'} size={24} color="#b1853a" />
+                </View>
+                <Text style={styles.categoryNome}>{cat.nome}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </ScrollView>
+      )}
+
+      {/* MODAL FORMULÁRIO DE MOVIMENTAÇÃO DE ESTOQUE */}
+      <Modal visible={modalVisivel} animationType="slide" transparent onRequestClose={() => setModalVisivel(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContainer}>
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Feather name="sliders" size={20} color="#b1853a" />
+                <Text style={styles.modalHeaderTitle}>Atualizar Estoque</Text>
+              </View>
+              <TouchableOpacity onPress={() => setModalVisivel(false)} accessibilityLabel="Fechar">
+                <Feather name="x" size={24} color="#666" />
+              </TouchableOpacity>
+            </View>
+
+            {carregandoOpcoes ? (
+              <View style={[styles.center, { paddingVertical: 40 }]}>
+                <ActivityIndicator size="small" color="#b1853a" />
+              </View>
+            ) : (
+              <ScrollView contentContainerStyle={styles.modalForm}>
+                {/* SELEÇÃO DO MODELO */}
+                <View style={styles.labelFormWrapper}>
+                  <Feather name="package" size={16} color="#555" />
+                  <Text style={styles.labelForm}>Modelo (Referência)</Text>
+                </View>
+                <View style={styles.pickerWrapper}>
+                  <Picker selectedValue={skuSelecionado} onValueChange={(itemValue: string) => handleModeloChange(itemValue)}>
+                    {opcoesModelos.map((m) => (
+                      <Picker.Item key={m.sku} label={`${m.sku} - ${m.nome}`} value={m.sku} />
+                    ))}
+                  </Picker>
+                </View>
+
+                {/* SELEÇÃO DA COR */}
+                <View style={styles.labelFormWrapper}>
+                  <Feather name="aperture" size={16} color="#555" />
+                  <Text style={styles.labelForm}>Cor</Text>
+                </View>
+                <View style={styles.pickerWrapper}>
+                  <Picker selectedValue={corSelecionada} onValueChange={(itemValue: string) => setCorSelecionada(itemValue)}>
+                    {opcoesCores.map((c) => (
+                      <Picker.Item key={c} label={c} value={c} />
+                    ))}
+                  </Picker>
+                </View>
+
+                {/* SELEÇÃO DO TAMANHO */}
+                <View style={styles.labelFormWrapper}>
+                  <Feather name="maximize" size={16} color="#555" />
+                  <Text style={styles.labelForm}>Tamanho</Text>
+                </View>
+                <View style={styles.pickerWrapper}>
+                  <Picker selectedValue={tamanhoSelecionado} onValueChange={(itemValue: string) => setTamanhoSelecionado(itemValue)}>
+                    {opcoesTamanhos.map((t) => (
+                      <Picker.Item key={t} label={t} value={t} />
+                    ))}
+                  </Picker>
+                </View>
+
+                {/* TIPO DE OPERAÇÃO */}
+                <View style={styles.labelFormWrapper}>
+                  <Feather name="activity" size={16} color="#555" />
+                  <Text style={styles.labelForm}>Operação</Text>
+                </View>
+                <View style={styles.pickerWrapper}>
+                  <Picker selectedValue={tipoOperacao} onValueChange={(itemValue: 'VENDA' | 'DEVOLUCAO') => setTipoOperacao(itemValue)}>
+                    <Picker.Item label="Venda" value="VENDA" />
+                    <Picker.Item label="Devolução" value="DEVOLUCAO" />
+                  </Picker>
+                </View>
+
+                {/* QUANTIDADE DE ITENS */}
+                <View style={styles.labelFormWrapper}>
+                  <Feather name="hash" size={16} color="#555" />
+                  <Text style={styles.labelForm}>Quantidade</Text>
+                </View>
+                <TextInput
+                  style={styles.inputQtd}
+                  keyboardType="numeric"
+                  value={quantidadeInformada}
+                  onChangeText={setQuantidadeInformada}
+                  placeholder="Ex: 1"
+                />
+
+                {/* BOTÃO SALVAR */}
+                <TouchableOpacity style={styles.btnSalvarEntrada} onPress={salvarMovimentacaoEstoque}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Feather name="check-square" size={20} color="#ffffff" />
+                    <Text style={styles.txtBtnSalvar}>Confirmar Atualização</Text>
+                  </View>
+                </TouchableOpacity>
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  titleContainer: {
+  container: { flex: 1, backgroundColor: '#f8f9fa' },
+  header: {
+    padding: 15,
+    backgroundColor: '#ffffff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#eeeeee',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  headerTitle: { fontSize: 18, fontWeight: 'bold', color: '#080808' },
+  headerSubtitle: { fontSize: 12, color: '#666', marginTop: 2 },
+  btnAdicionarHeader: { padding: 4 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+
+  searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    margin: 12,
+    paddingHorizontal: 12,
+    backgroundColor: '#ffffff',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
   },
-  stepContainer: {
-    gap: 8,
+  searchInput: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    fontSize: 14,
+  },
+
+  gridContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingTop: 8,
+  },
+  categoryCard: {
+    width: CARD_SIZE,
+    height: 115,
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 12,
+    paddingHorizontal: 8,
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+  },
+  iconCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#fdf8ee',
+    justifyContent: 'center',
+    alignItems: 'center',
     marginBottom: 8,
   },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
+  categoryNome: { fontSize: 13, fontWeight: '600', color: '#333', textAlign: 'center' },
+
+  voltarBotao: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
   },
+  voltarTexto: { marginLeft: 8, fontSize: 14, color: '#b1853a', fontWeight: '600' },
+
+  lista: { paddingHorizontal: 12, paddingBottom: 20 },
+  card: {
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    marginBottom: 12,
+    elevation: 2,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+    borderLeftWidth: 5,
+  },
+  cardPersonalizado: { borderColor: '#c79619', borderWidth: 1.5 },
+  headerProdutoClick: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 15 },
+  infoContainer: { flex: 1 },
+  sku: { fontSize: 12, fontWeight: 'bold', color: '#b1853a' },
+  badgeAlertaGeral: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ffebee',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    borderWidth: 0.5,
+    borderColor: '#c62828',
+  },
+  txtAlertaGeral: { color: '#c62828', fontSize: 9, fontWeight: 'bold' },
+  nome: { fontSize: 16, fontWeight: '600', color: '#333', marginTop: 4 },
+  subtituloVariacoes: { fontSize: 12, color: '#888', marginTop: 2 },
+  containerVariacoes: { backgroundColor: '#fafafa', borderTopWidth: 1, borderTopColor: '#eeeeee', paddingHorizontal: 15, paddingBottom: 10 },
+  headerTabela: { flexDirection: 'row', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#e0e0e0' },
+  txtHeader: { fontSize: 11, fontWeight: 'bold', color: '#999' },
+  linhaVariacao: {
+    flexDirection: 'row',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  txtVariacaoInfo: { fontSize: 14, color: '#333', fontWeight: '500' },
+  txtVariacaoCritica: { color: '#c62828', fontWeight: '600' },
+  txtSkuEspecifico: { fontSize: 11, color: '#999', marginTop: 1 },
+  boxDescricaoEstoque: { backgroundColor: '#fdf8ee', borderLeftWidth: 2, borderLeftColor: '#b1853a', padding: 5, marginTop: 4, borderRadius: 3 },
+  textoDescricaoEstoque: { fontSize: 11, color: '#666', fontStyle: 'italic' },
+  etiqueta: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  etiquetaNormal: { backgroundColor: '#e8f5e9' },
+  etiquetaBaixo: { backgroundColor: '#ffebee' },
+  txtEtiqueta: { fontSize: 11, fontWeight: 'bold' },
+  txtNormal: { color: '#2e7d32' },
+  txtBaixo: { color: '#c62828' },
+  txtVazio: { textAlign: 'center', color: '#999', marginTop: 40 },
+
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  modalContainer: { backgroundColor: '#ffffff', borderTopLeftRadius: 16, borderTopRightRadius: 16, maxHeight: '85%', paddingBottom: 20 },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 20, borderBottomWidth: 1, borderBottomColor: '#eeeeee' },
+  modalHeaderTitle: { fontSize: 18, fontWeight: 'bold', color: '#333' },
+  modalForm: { padding: 20 },
+  labelFormWrapper: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6, marginTop: 12 },
+  labelForm: { fontSize: 14, fontWeight: '600', color: '#555' },
+  pickerWrapper: { backgroundColor: '#f5f5f5', borderRadius: 8, borderWidth: 1, borderColor: '#e0e0e0', overflow: 'hidden' },
+  inputQtd: { backgroundColor: '#f5f5f5', borderRadius: 8, borderWidth: 1, borderColor: '#e0e0e0', padding: 12, fontSize: 16, color: '#333', marginTop: 4 },
+  btnSalvarEntrada: { backgroundColor: '#b1853a', borderRadius: 8, padding: 15, alignItems: 'center', marginTop: 24, marginBottom: 10 },
+  txtBtnSalvar: { color: '#ffffff', fontSize: 16, fontWeight: 'bold' },
 });

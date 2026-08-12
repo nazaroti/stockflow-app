@@ -1,0 +1,622 @@
+import { router, useFocusEffect } from 'expo-router';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+    ActivityIndicator,
+    Alert,
+    FlatList,
+    Modal,
+    SectionList,
+    StyleSheet,
+    Switch,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
+} from 'react-native';
+
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { apiFetch, ErroAutenticacao, logout } from '../../services/api';
+
+// Definição dos tipos de dados
+interface ModeloOpcao {
+    sku: string;
+    nome: string;
+}
+
+interface Producao {
+    id?: number;
+    sku: string;
+    nome: string;
+    cor: string;
+    tamanho: string;
+    qtd: number;
+    personalizada: boolean;
+    descricao_personalizacao: string | null;
+    data_criacao?: string;
+    status?: string;
+}
+
+interface SecaoProducao {
+    title: string;
+    data: Producao[];
+}
+
+export default function ProducaoScreen() {
+    const insets = useSafeAreaInsets();
+
+    // Estados do formulário
+    const [modelos, setModelos] = useState<ModeloOpcao[]>([]);
+    const [cores, setCores] = useState<string[]>([]);
+    const [tamanhos, setTamanhos] = useState<string[]>([]);
+
+    const [modeloSelecionado, setModeloSelecionado] = useState<ModeloOpcao | null>(null);
+    const [corSelecionada, setCorSelecionada] = useState('');
+    const [tamanhoSelecionado, setTamanhoSelecionado] = useState('');
+    const [qtd, setQtd] = useState('1');
+    const [personalizada, setPersonalizada] = useState(false);
+    const [descricao, setDescricao] = useState('');
+
+    // Estado para guardar as produções divididas em seções
+    const [secoesProducoes, setSecoesProducoes] = useState<SecaoProducao[]>([]);
+
+    // Estados dos modais de seleção
+    const [modalModeloVisivel, setModalModeloVisivel] = useState(false);
+    const [modalCorVisivel, setModalCorVisivel] = useState(false);
+    const [modalTamanhoVisivel, setModalTamanhoVisivel] = useState(false);
+
+    const [carregando, setCarregando] = useState(false);
+
+
+    // Carrega os modelos e a lista de produções ao montar o componente
+    useFocusEffect(
+        useCallback(() => {
+            carregarModelos();
+            carregarProducoes();
+        }, [])
+    );
+
+    // Atualiza as variações disponíveis assim que o modelo é selecionado
+    useEffect(() => {
+        if (modeloSelecionado) {
+            carregarCoresETamanhos(modeloSelecionado.sku);
+            setCorSelecionada('');
+            setTamanhoSelecionado('');
+        }
+    }, [modeloSelecionado]);
+
+    const carregarModelos = async () => {
+        try {
+            const data: ModeloOpcao[] = await apiFetch('/opcoes/modelos');
+
+            data.sort((a, b) => {
+                const numA = parseInt(a.sku.replace(/\D/g, ''), 10) || 0;
+                const numB = parseInt(b.sku.replace(/\D/g, ''), 10) || 0;
+                if (numA !== numB) return numA - numB;
+                return a.sku.localeCompare(b.sku);
+            });
+
+            setModelos(data);
+        } catch (error) {
+            if (error instanceof ErroAutenticacao) {
+                await logout();
+                router.replace('/login');
+                return;
+            }
+            console.error("Erro ao carregar modelos", error);
+        }
+    };
+
+    const carregarProducoes = async () => {
+        try {
+            const data: Producao[] = await apiFetch('/producoes');
+
+            const dadosOrdenados = [...data].sort((a, b) => {
+                const dataA = a.data_criacao ? new Date(a.data_criacao).toISOString() : '';
+                const dataB = b.data_criacao ? new Date(b.data_criacao).toISOString() : '';
+
+                if (dataA && dataB) {
+                    return dataB.localeCompare(dataA);
+                }
+
+                const idA = typeof a.id === 'number' ? a.id : parseInt(String(a.id), 10) || 0;
+                const idB = typeof b.id === 'number' ? b.id : parseInt(String(b.id), 10) || 0;
+                return idB - idA;
+            });
+
+            const AGORA = new Date().getTime();
+            const DOIS_DIAS_EM_MS = 7 * 24 * 60 * 60 * 1000;
+            const limiteTempo = AGORA - DOIS_DIAS_EM_MS;
+
+            const ativas = dadosOrdenados.filter(op => op.status !== 'Peça Finalizada');
+
+            const finalizadas = dadosOrdenados.filter(op => {
+                if (op.status !== 'Peça Finalizada') return false;
+                const dataLote = op.data_criacao ? new Date(op.data_criacao).getTime() : 0;
+                return dataLote > limiteTempo;
+            });
+
+            setSecoesProducoes([
+                { title: 'Ordens de Produção Ativas', data: ativas },
+                { title: 'Lotes Finalizados', data: finalizadas }
+            ]);
+        } catch (error) {
+            if (error instanceof ErroAutenticacao) {
+                await logout();
+                router.replace('/login');
+                return;
+            }
+            console.error("Erro ao carregar lista de produções", error);
+        }
+    };
+
+    const carregarCoresETamanhos = async (sku: string) => {
+        setCarregando(true);
+        try {
+            const [dadosCores, dadosTamanhos]: [string[], string[]] = await Promise.all([
+                apiFetch(`/opcoes/cores?sku=${sku}`),
+                apiFetch(`/opcoes/tamanhos?sku=${sku}`)
+            ]);
+
+            const ordemLetras: Record<string, number> = {
+                'PP': 1, 'P': 2, 'M': 3, 'G': 4, 'GG': 5, 'XG': 6, 'EXG': 7
+            };
+
+            dadosTamanhos.sort((a, b) => {
+                const tamA = a.toUpperCase().trim();
+                const tamB = b.toUpperCase().trim();
+                const numA = parseInt(tamA, 10);
+                const numB = parseInt(tamB, 10);
+                const ehNumA = !isNaN(numA);
+                const ehNumB = !isNaN(numB);
+
+                if (ehNumA && ehNumB) return numA - numB;
+                if (!ehNumA && !ehNumB) {
+                    const pesoA = ordemLetras[tamA] || 99;
+                    const pesoB = ordemLetras[tamB] || 99;
+                    return pesoA - pesoB;
+                }
+                return ehNumA ? 1 : -1;
+            });
+
+            setCores(dadosCores);
+            setTamanhos(dadosTamanhos);
+        } catch (error) {
+            if (error instanceof ErroAutenticacao) {
+                await logout();
+                router.replace('/login');
+                return;
+            }
+            console.error("Erro ao carregar variações", error);
+        } finally {
+            setCarregando(false);
+        }
+    };
+
+    const handleAvancarStatus = async (id: number, statusAtual: string, item: Producao) => {
+        const passos = ['Em Corte', 'Em Preparação', 'Em Costura', 'Em Finalização', 'Peça Finalizada'];
+        const proximoIndex = passos.indexOf(statusAtual) + 1;
+        if (proximoIndex >= passos.length) return;
+
+        const proximoStatus = passos[proximoIndex];
+
+        Alert.alert(
+            "Confirmar Mudança",
+            `Deseja avançar o status para "${proximoStatus}"?`,
+            [
+                { text: "Cancelar", style: "cancel" },
+                {
+                    text: "Sim, Avançar",
+                    onPress: async () => {
+                        try {
+                            await apiFetch(`/producoes/${id}/status`, {
+                                method: 'PUT',
+                                body: JSON.stringify({ status: proximoStatus })
+                            });
+
+                            if (proximoStatus === 'Peça Finalizada') {
+                                const ehPersonalizada = item.personalizada === true ||
+                                    item.personalizada as any === 1 ||
+                                    String(item.personalizada).toLowerCase() === 'true';
+
+                                if (ehPersonalizada) {
+                                    Alert.alert("Sucesso", "Produção finalizada! Peça personalizada não foi enviada ao estoque.");
+                                } else {
+                                    Alert.alert("Sucesso", `Lote finalizado! ${item.qtd} unidades foram adicionadas ao estoque com sucesso.`);
+                                }
+                            } else {
+                                Alert.alert("Sucesso", `Status avançado para "${proximoStatus}".`);
+                            }
+
+                            carregarProducoes();
+                        } catch (error: any) {
+                            if (error instanceof ErroAutenticacao) {
+                                await logout();
+                                router.replace('/login');
+                                return;
+                            }
+                            console.error(error);
+                            Alert.alert("Erro", error.message || "Falha de conexão com o servidor.");
+                        }
+                    }
+                }
+            ]
+        );
+    };
+
+    // Nova função para deletar a ordem de produção com Alerta de Confirmação
+    const handleDeletarProducao = async (id: number, nome: string) => {
+        Alert.alert(
+            "⚠️ Excluir Ordem de Produção",
+            `Tem certeza que deseja apagar a produção de "${nome}"? Esta ação não pode ser desfeita.`,
+            [
+                { text: "Cancelar", style: "cancel" },
+                {
+                    text: "Excluir",
+                    style: "destructive",
+                    onPress: async () => {
+                        try {
+                            await apiFetch(`/producoes/${id}`, { method: 'DELETE' });
+                            Alert.alert("Sucesso", "Ordem de produção excluída com sucesso.");
+                            carregarProducoes();
+                        } catch (error: any) {
+                            if (error instanceof ErroAutenticacao) {
+                                await logout();
+                                router.replace('/login');
+                                return;
+                            }
+                            console.error(error);
+                            Alert.alert("Erro", error.message || "Falha de conexão com o servidor ao tentar excluir.");
+                        }
+                    }
+                }
+            ]
+        );
+    };
+
+    const handleSalvarOrdem = async () => {
+        if (!modeloSelecionado || !corSelecionada || !tamanhoSelecionado || !qtd) {
+            Alert.alert("Atenção", "Preencha todos os campos obrigatórios.");
+            return;
+        }
+
+        try {
+            await apiFetch('/producoes', {
+                method: 'POST',
+                body: JSON.stringify({
+                    sku: modeloSelecionado.sku,
+                    nome: modeloSelecionado.nome,
+                    cor: corSelecionada,
+                    tamanho: tamanhoSelecionado,
+                    qtd: parseInt(qtd, 10),
+                    personalizada,
+                    descricao_personalizacao: personalizada ? descricao : null,
+                    status: 'Em Corte'
+                })
+            });
+
+            Alert.alert("Sucesso", "Ordem de Produção iniciada com sucesso!");
+
+            setModeloSelecionado(null);
+            setCorSelecionada('');
+            setTamanhoSelecionado('');
+            setQtd('1');
+            setPersonalizada(false);
+            setDescricao('');
+
+            carregarProducoes();
+        } catch (error: any) {
+            if (error instanceof ErroAutenticacao) {
+                await logout();
+                router.replace('/login');
+                return;
+            }
+            console.error(error);
+            Alert.alert("Erro", error.message || "Falha na conexão com o servidor.");
+        }
+    };
+
+    const renderItemProducao = ({ item }: { item: Producao }) => {
+        const status = item.status || 'Em Corte';
+        const coresStatus: Record<string, string> = {
+            'Em Corte': '#777',
+            'Em Preparação': '#4A90E2',
+            'Em Costura': '#F5A623',
+            'Em Finalização': '#9013FE',
+            'Peça Finalizada': '#2ECC71'
+        };
+
+        return (
+            <View style={[styles.cardItemProducao, status === 'Peça Finalizada' && styles.cardFinalizado]}>
+                <View style={styles.topoCard}>
+                    <Text style={styles.nomeJaqueta}>{item.nome}</Text>
+                    <Text style={styles.badgeQtd}>{item.qtd} un</Text>
+                </View>
+
+                <View style={{ flexDirection: 'column', gap: 4 }}>
+                    {/* Linha de cima: Especificações completas da jaqueta */}
+                    <Text style={styles.detalhesItem}>
+                        SKU: {item.sku} | Cor: {item.cor} | Tam: {item.tamanho}
+                    </Text>
+
+                    {/* Linha de baixo: Apenas a data de criação */}
+                    {item.data_criacao && (
+                        <Text style={styles.txtDataCard}>
+                            {new Date(item.data_criacao).toLocaleDateString('pt-BR')}
+                        </Text>
+                    )}
+                </View>
+
+                {item.personalizada && (
+                    <View style={styles.containerTagPersonalizada}>
+                        <Text style={styles.tagPersonalizada}>★ Sob Medida / Personalizada</Text>
+                        {item.descricao_personalizacao && (
+                            <Text style={styles.txtDescricaoPersonalizacao}>"{item.descricao_personalizacao}"</Text>
+                        )}
+                    </View>
+                )}
+
+                <View style={styles.linhaStatus}>
+                    <Text style={[styles.txtStatus, { color: coresStatus[status] }]}>● {status}</Text>
+
+                    <View style={styles.grupoBotoesCard}>
+                        {/* Botão Deletar (Escondido se finalizado) */}
+                        {item.id !== undefined && status !== 'Peça Finalizada' && (
+                            <TouchableOpacity
+                                style={styles.btnDeletar}
+                                onPress={() => handleDeletarProducao(item.id!, item.nome)}
+                            >
+                                <Text style={styles.btnDeletarTexto}>🗑️</Text>
+                            </TouchableOpacity>
+                        )}
+
+                        {/* Botão Avançar Status (Escondido se finalizado) */}
+                        {status !== 'Peça Finalizada' && item.id !== undefined && (
+                            <TouchableOpacity
+                                style={styles.btnAvancar}
+                                onPress={() => handleAvancarStatus(item.id!, status, item)}
+                            >
+                                <Text style={styles.btnAvancarTexto}>Avançar ➔</Text>
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                </View>
+            </View>
+        );
+    };
+
+    return (
+        <SafeAreaView style={[styles.safeArea, { paddingBottom: Math.max(insets.bottom, 15) }]}>
+            <SectionList
+                sections={secoesProducoes}
+                keyExtractor={(item, index) => item.id?.toString() || index.toString()}
+                renderItem={renderItemProducao}
+                stickySectionHeadersEnabled={false}
+                contentContainerStyle={{ paddingBottom: 20 }}
+                ListHeaderComponent={(
+                    <View style={styles.containerHeader}>
+                        <Text style={styles.titulo}>Nova Ordem de Produção</Text>
+
+                        <View style={styles.cardFormulario}>
+                            {/* SELETOR DE MODELO */}
+                            <TouchableOpacity style={styles.seletorBotao} onPress={() => setModalModeloVisivel(true)}>
+                                <Text style={styles.seletorTexto}>
+                                    {modeloSelecionado ? `${modeloSelecionado.nome} (${modeloSelecionado.sku})` : 'Selecionar Modelo de Jaqueta *'}
+                                </Text>
+                            </TouchableOpacity>
+
+                            {/* LINHA DE CORES E TAMANHOS */}
+                            <View style={styles.linhaDupla}>
+                                <TouchableOpacity
+                                    style={[styles.seletorBotao, { flex: 1, marginRight: 8 }]}
+                                    onPress={() => {
+                                        if (!modeloSelecionado) return Alert.alert("Aviso", "Selecione um modelo primeiro.");
+                                        setModalCorVisivel(true);
+                                    }}
+                                >
+                                    <Text style={styles.seletorTexto}>
+                                        {corSelecionada ? `Cor: ${corSelecionada}` : 'Cor *'}
+                                    </Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[styles.seletorBotao, { flex: 1 }]}
+                                    onPress={() => {
+                                        if (!modeloSelecionado) return Alert.alert("Aviso", "Selecione um modelo primeiro.");
+                                        setModalTamanhoVisivel(true);
+                                    }}
+                                >
+                                    <Text style={styles.seletorTexto}>
+                                        {tamanhoSelecionado ? `Tamanho: ${tamanhoSelecionado}` : 'Tam *'}
+                                    </Text>
+                                </TouchableOpacity>
+                            </View>
+
+                            {/* QUANTIDADE */}
+                            <Text style={styles.labelInput}>Quantidade de Lote:</Text>
+                            <TextInput
+                                style={styles.inputQtd}
+                                keyboardType="numeric"
+                                value={qtd}
+                                onChangeText={setQtd}
+                            />
+
+                            {/* CHAVE PERSONALIZAÇÃO */}
+                            <View style={styles.switchRow}>
+                                <Text style={styles.labelSwitch}>Esta jaqueta é personalizada / sob medida?</Text>
+                                <Switch
+                                    value={personalizada}
+                                    onValueChange={setPersonalizada}
+                                    trackColor={{ false: '#767577', true: '#C5A059' }}
+                                    thumbColor={personalizada ? '#fff' : '#f4f3f4'}
+                                />
+                            </View>
+
+                            {personalizada && (
+                                <TextInput
+                                    style={styles.inputDescricao}
+                                    placeholder="Descreva aqui as alterações..."
+                                    multiline
+                                    numberOfLines={3}
+                                    value={descricao}
+                                    onChangeText={setDescricao}
+                                />
+                            )}
+
+                            <TouchableOpacity style={styles.botaoSalvar} onPress={handleSalvarOrdem}>
+                                <Text style={styles.botaoTexto}>Cortar e Iniciar Lote</Text>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                )}
+                renderSectionHeader={({ section }) => (
+                    <View>
+                        <View style={styles.containerHeaderSecao}>
+                            <Text style={styles.txtHeaderSecao}>{section.title}</Text>
+                            <Text style={styles.txtContadorSecao}>{section.data.length} OPs</Text>
+                        </View>
+
+                        {section.data.length === 0 && (
+                            <Text style={styles.txtListaVazia}>Nenhuma ordem de produção nesta seção.</Text>
+                        )}
+                    </View>
+                )}
+            />
+
+            {/* MODAIS DE SELEÇÃO DINÂMICA (MODELO) */}
+            <Modal visible={modalModeloVisivel} animationType="slide" transparent>
+                <View style={styles.modalContainer}>
+                    <View style={styles.modalConteudo}>
+                        <Text style={styles.modalTitulo}>Selecione o Modelo</Text>
+                        <FlatList
+                            data={modelos}
+                            keyExtractor={(item) => item.sku}
+                            renderItem={({ item }) => (
+                                <TouchableOpacity
+                                    style={styles.modalItem}
+                                    onPress={() => {
+                                        setModeloSelecionado(item);
+                                        setModalModeloVisivel(false);
+                                    }}
+                                >
+                                    <Text style={styles.modalItemTexto}>{item.nome} ({item.sku})</Text>
+                                </TouchableOpacity>
+                            )}
+                        />
+                        <TouchableOpacity style={styles.modalBotaoFechar} onPress={() => setModalModeloVisivel(false)}>
+                            <Text style={styles.modalBotaoFecharTexto}>Cancelar</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
+
+            {/* MODAL DE CORES */}
+            <Modal visible={modalCorVisivel} animationType="fade" transparent>
+                <View style={styles.modalContainer}>
+                    <View style={styles.modalConteudoCurto}>
+                        <Text style={styles.modalTitulo}>Selecione a Cor</Text>
+                        {carregando ? <ActivityIndicator color="#C5A059" /> : (
+                            <FlatList
+                                data={cores}
+                                keyExtractor={(item) => item}
+                                renderItem={({ item }) => (
+                                    <TouchableOpacity
+                                        style={styles.modalItem}
+                                        onPress={() => {
+                                            setCorSelecionada(item);
+                                            setModalCorVisivel(false);
+                                        }}
+                                    >
+                                        <Text style={styles.modalItemTexto}>{item}</Text>
+                                    </TouchableOpacity>
+                                )}
+                            />
+                        )}
+                        <TouchableOpacity style={styles.modalBotaoFechar} onPress={() => setModalCorVisivel(false)}>
+                            <Text style={styles.modalBotaoFecharTexto}>Voltar</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
+
+            {/* MODAL DE TAMANHOS */}
+            <Modal visible={modalTamanhoVisivel} animationType="fade" transparent>
+                <View style={styles.modalContainer}>
+                    <View style={styles.modalConteudoCurto}>
+                        <Text style={styles.modalTitulo}>Selecione o Tamanho</Text>
+                        {carregando ? <ActivityIndicator color="#C5A059" /> : (
+                            <FlatList
+                                data={tamanhos}
+                                keyExtractor={(item) => item}
+                                renderItem={({ item }) => (
+                                    <TouchableOpacity
+                                        style={styles.modalItem}
+                                        onPress={() => {
+                                            setTamanhoSelecionado(item);
+                                            setModalTamanhoVisivel(false);
+                                        }}
+                                    >
+                                        <Text style={styles.modalItemTexto}>{item}</Text>
+                                    </TouchableOpacity>
+                                )}
+                            />
+                        )}
+                        <TouchableOpacity style={styles.modalBotaoFechar} onPress={() => setModalTamanhoVisivel(false)}>
+                            <Text style={styles.modalBotaoFecharTexto}>Voltar</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
+        </SafeAreaView>
+    );
+}
+
+const styles = StyleSheet.create({
+    safeArea: { flex: 1, backgroundColor: '#f5f5f5' },
+    containerHeader: { padding: 16, paddingBottom: 0 },
+    titulo: { fontSize: 20, fontWeight: 'bold', color: '#222', marginBottom: 12 },
+    cardFormulario: { backgroundColor: '#fff', padding: 16, borderRadius: 8, elevation: 2, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.2, shadowRadius: 1.41 },
+    seletorBotao: { backgroundColor: '#f0f0f0', padding: 12, borderRadius: 6, borderWidth: 1, borderColor: '#ddd', marginBottom: 12, justifyContent: 'center' },
+    seletorTexto: { fontSize: 14, color: '#333' },
+    linhaDupla: { flexDirection: 'row', justifyContent: 'space-between' },
+    labelInput: { fontSize: 13, color: '#666', marginBottom: 4, marginTop: 4 },
+    inputQtd: { backgroundColor: '#f0f0f0', padding: 10, borderRadius: 6, borderWidth: 1, borderColor: '#ddd', fontSize: 14, width: 80, marginBottom: 8 },
+    switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 8, paddingHorizontal: 0, width: '100%' },
+    labelSwitch: { fontSize: 13, color: '#444', fontWeight: '500', flex: 1, paddingRight: 10 },
+    inputDescricao: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#E5A059', borderRadius: 6, padding: 10, textAlignVertical: 'top', fontSize: 14, marginBottom: 12 },
+    botaoSalvar: { backgroundColor: '#222', padding: 14, borderRadius: 6, alignItems: 'center', marginTop: 8 },
+    botaoTexto: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
+
+    containerHeaderSecao: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 24, marginBottom: 10, paddingHorizontal: 18 },
+    txtHeaderSecao: { fontSize: 16, fontWeight: 'bold', color: '#333' },
+    txtContadorSecao: { fontSize: 12, color: '#777', fontWeight: '600' },
+
+    cardItemProducao: { backgroundColor: '#fff', padding: 16, borderRadius: 8, marginHorizontal: 16, marginBottom: 10, borderWidth: 1, borderColor: '#e0e0e0', elevation: 1 },
+    cardFinalizado: { backgroundColor: '#ececec', opacity: 0.75 },
+    topoCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+    nomeJaqueta: { fontSize: 16, fontWeight: 'bold', color: '#333', flex: 1 },
+    badgeQtd: { backgroundColor: '#E5A059', color: '#fff', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, fontSize: 12, fontWeight: 'bold', marginLeft: 12, overflow: 'hidden' },
+    detalhesItem: { fontSize: 13, color: '#666', flex: 1 },
+    txtDataCard: { fontSize: 11, color: '#999', fontWeight: '500' },
+    containerTagPersonalizada: { marginTop: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#f0f0f0' },
+    tagPersonalizada: { fontSize: 12, fontWeight: 'bold', color: '#C5A059' },
+    txtDescricaoPersonalizacao: { fontSize: 12, color: '#555', fontStyle: 'italic', marginTop: 2 },
+    txtListaVazia: { textAlign: 'center', color: '#aaa', fontStyle: 'italic', marginVertical: 12, fontSize: 13, paddingHorizontal: 20 },
+    linhaStatus: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#eee' },
+    txtStatus: { fontSize: 13, fontWeight: 'bold' },
+
+    // Alinhamento dos botões no card
+    grupoBotoesCard: { flexDirection: 'row', alignItems: 'center' },
+    btnAvancar: { backgroundColor: '#222', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 4, marginLeft: 8 },
+    btnAvancarTexto: { color: '#fff', fontSize: 12, fontWeight: '600' },
+    btnDeletar: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#dcdcdc', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 4, justifyContent: 'center', alignItems: 'center' },
+    btnDeletarTexto: { fontSize: 12 },
+
+    modalContainer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 20 },
+    modalConteudo: { backgroundColor: '#fff', width: '100%', maxHeight: '80%', borderRadius: 10, padding: 20 },
+    modalConteudoCurto: { backgroundColor: '#fff', width: '85%', maxHeight: '60%', borderRadius: 10, padding: 20 },
+    modalTitulo: { fontSize: 16, fontWeight: 'bold', color: '#222', marginBottom: 15, textAlign: 'center' },
+    modalItem: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#eee' },
+    modalItemTexto: { fontSize: 15, color: '#333' },
+    modalBotaoFechar: { marginTop: 15, backgroundColor: '#eee', padding: 12, borderRadius: 6, alignItems: 'center' },
+    modalBotaoFecharTexto: { color: '#555', fontWeight: '600' }
+});
