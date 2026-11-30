@@ -1,10 +1,9 @@
 import { Feather, FontAwesome5 } from '@expo/vector-icons';
 import { Picker } from '@react-native-picker/picker';
-import { router, useFocusEffect } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Dimensions,
   FlatList,
   Modal,
@@ -16,8 +15,12 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Alert } from '@/utils/alerta';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { apiFetch, ErroAutenticacao, logout } from '../../services/api';
+import { apiFetch } from '../../services/api';
+import { SinoNotificacoes } from '@/components/sino-notificacoes';
+import { compararModelos, compararTamanhos } from '@/utils/ordenacao';
+import { encerrarSessao, tratarSessaoExpirada } from '@/utils/sessao';
 
 const { width } = Dimensions.get('window');
 const CARD_SIZE = (width - 40) / 2;
@@ -54,17 +57,7 @@ interface OpcaoModelo {
   nome: string;
 }
 
-const ORDEM_LETRAS: Record<string, number> = {
-  PP: 1, P: 2, M: 3, G: 4, GG: 5, XG: 6, EXG: 7,
-};
-
 // --- FUNÇÕES PURAS (fora do componente: não recriam a cada render) ---
-const extrairNumeroDoSku = (sku: string): number => {
-  const match = sku.match(/(\d+)/g);
-  if (!match) return 0;
-  return parseInt(match[match.length - 1], 10);
-};
-
 const agruparEOrdenarProdutos = (listaProdutos: Produto[]): ProdutoAgrupado[] => {
   const mapa = new Map<string, ProdutoAgrupado>();
 
@@ -86,29 +79,13 @@ const agruparEOrdenarProdutos = (listaProdutos: Produto[]): ProdutoAgrupado[] =>
   // Ordena os grupos pelo número extraído do SKU; quando o número é igual
   // (ou inexistente em ambos), usa o nome como critério de desempate para
   // manter a ordem estável e previsível.
-  listaAgrupada.sort((a, b) => {
-    const numA = extrairNumeroDoSku(a.skuBase);
-    const numB = extrairNumeroDoSku(b.skuBase);
-    if (numA !== numB) return numA - numB;
-    return a.nome.localeCompare(b.nome);
-  });
+  listaAgrupada.sort((a, b) => compararModelos({ sku: a.skuBase, nome: a.nome }, { sku: b.skuBase, nome: b.nome }));
 
+  // Variações: por tamanho e, no mesmo tamanho, pela cor
   listaAgrupada.forEach((produto) => {
-    produto.variacoes.sort((a, b) => {
-      const tamA = a.tamanho ? a.tamanho.toUpperCase().trim() : '';
-      const tamB = b.tamanho ? b.tamanho.toUpperCase().trim() : '';
-      const numA = parseInt(tamA, 10);
-      const numB = parseInt(tamB, 10);
-
-      if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
-      if (isNaN(numA) && isNaN(numB)) {
-        const pesoA = ORDEM_LETRAS[tamA] || 99;
-        const pesoB = ORDEM_LETRAS[tamB] || 99;
-        if (pesoA !== pesoB) return pesoA - pesoB;
-        return (a.cor || '').localeCompare(b.cor || '');
-      }
-      return !isNaN(numA) ? 1 : -1;
-    });
+    produto.variacoes.sort(
+      (a, b) => compararTamanhos(a.tamanho, b.tamanho) || (a.cor || '').localeCompare(b.cor || '')
+    );
   });
 
   return listaAgrupada;
@@ -151,7 +128,7 @@ export default function HomeScreen() {
   const timeoutBuscaRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // --- WRAPPER CENTRAL DE CHAMADAS À API ---
-  // Concentra o padrão repetido de: tratar ErroAutenticacao fazendo logout,
+  // Concentra o padrão repetido de: tratar sessão expirada (utils/sessao),
   // ou reportar outros erros via Alert. Evita duplicar o mesmo try/catch
   // em cada função de carregamento.
   const chamarApi = useCallback(
@@ -162,11 +139,7 @@ export default function HomeScreen() {
       try {
         return await execucao();
       } catch (error) {
-        if (error instanceof ErroAutenticacao) {
-          await logout();
-          router.replace('/login');
-          return undefined;
-        }
+        if (await tratarSessaoExpirada(error)) return undefined;
         if (!opcoes?.silencioso) {
           Alert.alert('Erro', mensagemDeErro(error, opcoes?.mensagemErro ?? 'Falha na comunicação com o servidor.'));
         } else {
@@ -289,14 +262,7 @@ export default function HomeScreen() {
     if (dados) {
       // Ordena os modelos pela parte numérica do SKU (ex: JMM021 antes de JMM042),
       // com desempate pelo nome quando o número for igual ou inexistente.
-      const modelos = (dados as OpcaoModelo[])
-        .slice()
-        .sort((a, b) => {
-          const numA = extrairNumeroDoSku(a.sku);
-          const numB = extrairNumeroDoSku(b.sku);
-          if (numA !== numB) return numA - numB;
-          return a.nome.localeCompare(b.nome);
-        });
+      const modelos = (dados as OpcaoModelo[]).slice().sort(compararModelos);
 
       setOpcoesModelos(modelos);
       if (modelos.length > 0) {
@@ -362,9 +328,12 @@ export default function HomeScreen() {
     const executarAtualizacao = async () => {
       const resultado = await chamarApi(
         () =>
-          apiFetch(`/produtos/${produtoParaAtualizar.id}/quantidade`, {
-            method: 'PUT',
-            body: JSON.stringify({ qtd: novaQuantidade }),
+          // Envia só a quantidade movimentada: o backend aplica a conta sobre o
+          // saldo real do banco e recusa se faltar estoque (evita sobrescrever
+          // uma movimentação feita por outra pessoa ao mesmo tempo).
+          apiFetch(`/estoque/${produtoParaAtualizar.id}/movimentacao`, {
+            method: 'POST',
+            body: JSON.stringify({ tipo: tipoOperacao, qtd: qtdDigitada }),
           }),
         { mensagemErro: 'Falha na comunicação com o servidor.' }
       );
@@ -501,32 +470,35 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor="#f8f9fa" />
+      <StatusBar barStyle="dark-content" />
 
       {/* HEADER DA TELA */}
       <View style={styles.header}>
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel="Sair"
-          onPress={async () => {
-            await logout();
-            router.replace('/login');
-          }}
-        >
-          <Feather name="log-out" size={22} color="#888" />
-        </TouchableOpacity>
+        <View style={styles.headerLado}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Sair"
+            onPress={encerrarSessao}
+          >
+            <Feather name="log-out" size={22} color="#888" />
+          </TouchableOpacity>
+        </View>
         <View style={{ alignItems: 'center' }}>
           <Text style={styles.headerTitle}>Augustus Couros</Text>
           <Text style={styles.headerSubtitle}>{subtitulo}</Text>
         </View>
-        <TouchableOpacity
-          style={styles.btnAdicionarHeader}
-          onPress={abrirModalMovimentacao}
-          accessibilityRole="button"
-          accessibilityLabel="Registrar movimentação de estoque"
-        >
-          <Feather name="plus" size={24} color="#b1853a" />
-        </TouchableOpacity>
+        <View style={[styles.headerLado, styles.headerLadoDireito]}>
+          {/* Só aparece para o dono */}
+          <SinoNotificacoes />
+          <TouchableOpacity
+            style={styles.btnAdicionarHeader}
+            onPress={abrirModalMovimentacao}
+            accessibilityRole="button"
+            accessibilityLabel="Registrar movimentação de estoque"
+          >
+            <Feather name="plus" size={24} color="#b1853a" />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* BARRA DE PESQUISA */}
@@ -703,6 +675,9 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 18, fontWeight: 'bold', color: '#080808' },
   headerSubtitle: { fontSize: 12, color: '#666', marginTop: 2 },
   btnAdicionarHeader: { padding: 4 },
+  // Laterais com a mesma largura mantêm o título centralizado mesmo com o sino à direita
+  headerLado: { width: 72, flexDirection: 'row', alignItems: 'center' },
+  headerLadoDireito: { justifyContent: 'flex-end', gap: 12 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
 
   searchContainer: {

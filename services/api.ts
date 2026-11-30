@@ -1,16 +1,50 @@
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 
 const BASE_URL = `${process.env.EXPO_PUBLIC_API_URL}/api`;
 
+// O ngrok gratuito responde a chamadas vindas de navegador com uma página de
+// aviso em HTML em vez da resposta da API. Este cabeçalho pula esse aviso
+// (é ignorado por qualquer servidor que não seja o ngrok).
+const HEADERS_BASE: Record<string, string> = {
+  'ngrok-skip-browser-warning': 'true',
+};
+
 /**
- * Monta os headers padrão: API key (identifica o app) + token JWT (identifica o usuário logado).
- * O token pode não existir ainda (ex: antes do login) — nesse caso, simplesmente não é enviado.
+ * Funções auxiliares para leitura/escrita segura (suporta Web e Mobile)
+ */
+async function getSecureItem(key: string) {
+  if (Platform.OS === 'web') {
+    return localStorage.getItem(key);
+  }
+  return await SecureStore.getItemAsync(key);
+}
+
+async function setSecureItem(key: string, value: string) {
+  if (Platform.OS === 'web') {
+    localStorage.setItem(key, value);
+    return;
+  }
+  await SecureStore.setItemAsync(key, value);
+}
+
+async function deleteSecureItem(key: string) {
+  if (Platform.OS === 'web') {
+    localStorage.removeItem(key);
+    return;
+  }
+  await SecureStore.deleteItemAsync(key);
+}
+
+/**
+ * Monta os headers padrão: API key + token JWT
  */
 async function getHeadersAutenticados(headersExtras: Record<string, string> = {}) {
-  const token = await SecureStore.getItemAsync('token');
+  const token = await getSecureItem('token');
 
   const headers: Record<string, string> = {
-    'x-api-key': process.env.EXPO_PUBLIC_APP_API_KEY!,
+    ...HEADERS_BASE,
+    'x-api-key': process.env.EXPO_PUBLIC_APP_API_KEY || '',
     ...headersExtras,
   };
 
@@ -21,17 +55,20 @@ async function getHeadersAutenticados(headersExtras: Record<string, string> = {}
   return headers;
 }
 
+export class ErroAutenticacao extends Error {
+  constructor(mensagem: string) {
+    super(mensagem);
+    this.name = 'ErroAutenticacao';
+  }
+}
+
 /**
- * Wrapper em cima do fetch nativo: já injeta os headers de autenticação
- * e lança um erro tratável quando a resposta não é 'ok'.
- *
- * Uso: const dados = await apiFetch('/produtos');
- *      const dados = await apiFetch('/produtos', { method: 'POST', body: JSON.stringify({...}) });
+ * Wrapper sobre o fetch nativo
  */
 export async function apiFetch(endpoint: string, options: RequestInit = {}) {
   const headers = await getHeadersAutenticados({
     'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> || {}),
+    ...((options.headers as Record<string, string>) || {}),
   });
 
   const resposta = await fetch(`${BASE_URL}${endpoint}`, {
@@ -39,7 +76,6 @@ export async function apiFetch(endpoint: string, options: RequestInit = {}) {
     headers,
   });
 
-  // Se o token expirou ou é inválido, o back-end responde 401 — sinaliza isso especificamente
   if (resposta.status === 401) {
     throw new ErroAutenticacao('Sessão expirada. Faça login novamente.');
   }
@@ -49,26 +85,17 @@ export async function apiFetch(endpoint: string, options: RequestInit = {}) {
     throw new Error(corpoErro.erro || `Erro na requisição (${resposta.status})`);
   }
 
-  // Algumas rotas (ex: DELETE) podem não retornar corpo — trata esse caso
   const texto = await resposta.text();
   return texto ? JSON.parse(texto) : null;
 }
 
-/** Erro específico para sessão expirada/token inválido — permite tratar diferente de outros erros */
-export class ErroAutenticacao extends Error {
-  constructor(mensagem: string) {
-    super(mensagem);
-    this.name = 'ErroAutenticacao';
-  }
-}
-
-/** Login: única chamada que não usa apiFetch, pois ainda não existe token */
 export async function login(usuario: string, senha: string) {
   const resposta = await fetch(`${BASE_URL}/auth/login`, {
     method: 'POST',
     headers: {
+      ...HEADERS_BASE,
       'Content-Type': 'application/json',
-      'x-api-key': process.env.EXPO_PUBLIC_APP_API_KEY!,
+      'x-api-key': process.env.EXPO_PUBLIC_APP_API_KEY || '',
     },
     body: JSON.stringify({ usuario, senha }),
   });
@@ -79,20 +106,19 @@ export async function login(usuario: string, senha: string) {
     throw new Error(dados.erro || 'Não foi possível fazer login');
   }
 
-  await SecureStore.setItemAsync('token', dados.token);
-  await SecureStore.setItemAsync('usuario', JSON.stringify(dados.usuario));
+  // Corrigido: usa setSecureItem para funcionar tanto no Mobile como na Web
+  await setSecureItem('token', dados.token);
+  await setSecureItem('usuario', JSON.stringify(dados.usuario));
 
   return dados.usuario;
 }
 
-/** Logout: limpa os dados salvos no celular */
 export async function logout() {
-  await SecureStore.deleteItemAsync('token');
-  await SecureStore.deleteItemAsync('usuario');
+  await deleteSecureItem('token');
+  await deleteSecureItem('usuario');
 }
 
-/** Recupera o usuário salvo localmente (sem precisar chamar o back-end) */
 export async function getUsuarioLogado() {
-  const dados = await SecureStore.getItemAsync('usuario');
+  const dados = await getSecureItem('usuario');
   return dados ? JSON.parse(dados) : null;
 }

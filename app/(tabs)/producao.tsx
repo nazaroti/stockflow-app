@@ -1,8 +1,7 @@
-import { router, useFocusEffect } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
     ActivityIndicator,
-    Alert,
     FlatList,
     Modal,
     SectionList,
@@ -13,9 +12,12 @@ import {
     TouchableOpacity,
     View,
 } from 'react-native';
+import { Alert } from '@/utils/alerta';
 
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { apiFetch, ErroAutenticacao, logout } from '../../services/api';
+import { apiFetch } from '../../services/api';
+import { compararModelos, compararTamanhos } from '@/utils/ordenacao';
+import { tratarSessaoExpirada } from '@/utils/sessao';
 
 // Definição dos tipos de dados
 interface ModeloOpcao {
@@ -88,20 +90,9 @@ export default function ProducaoScreen() {
         try {
             const data: ModeloOpcao[] = await apiFetch('/opcoes/modelos');
 
-            data.sort((a, b) => {
-                const numA = parseInt(a.sku.replace(/\D/g, ''), 10) || 0;
-                const numB = parseInt(b.sku.replace(/\D/g, ''), 10) || 0;
-                if (numA !== numB) return numA - numB;
-                return a.sku.localeCompare(b.sku);
-            });
-
-            setModelos(data);
+            setModelos([...data].sort(compararModelos));
         } catch (error) {
-            if (error instanceof ErroAutenticacao) {
-                await logout();
-                router.replace('/login');
-                return;
-            }
+            if (await tratarSessaoExpirada(error)) return;
             console.error("Erro ao carregar modelos", error);
         }
     };
@@ -124,8 +115,8 @@ export default function ProducaoScreen() {
             });
 
             const AGORA = new Date().getTime();
-            const DOIS_DIAS_EM_MS = 7 * 24 * 60 * 60 * 1000;
-            const limiteTempo = AGORA - DOIS_DIAS_EM_MS;
+            const SETE_DIAS_EM_MS = 7 * 24 * 60 * 60 * 1000;
+            const limiteTempo = AGORA - SETE_DIAS_EM_MS;
 
             const ativas = dadosOrdenados.filter(op => op.status !== 'Peça Finalizada');
 
@@ -140,11 +131,7 @@ export default function ProducaoScreen() {
                 { title: 'Lotes Finalizados', data: finalizadas }
             ]);
         } catch (error) {
-            if (error instanceof ErroAutenticacao) {
-                await logout();
-                router.replace('/login');
-                return;
-            }
+            if (await tratarSessaoExpirada(error)) return;
             console.error("Erro ao carregar lista de produções", error);
         }
     };
@@ -153,39 +140,14 @@ export default function ProducaoScreen() {
         setCarregando(true);
         try {
             const [dadosCores, dadosTamanhos]: [string[], string[]] = await Promise.all([
-                apiFetch(`/opcoes/cores?sku=${sku}`),
-                apiFetch(`/opcoes/tamanhos?sku=${sku}`)
+                apiFetch(`/opcoes/cores?sku=${encodeURIComponent(sku)}`),
+                apiFetch(`/opcoes/tamanhos?sku=${encodeURIComponent(sku)}`)
             ]);
 
-            const ordemLetras: Record<string, number> = {
-                'PP': 1, 'P': 2, 'M': 3, 'G': 4, 'GG': 5, 'XG': 6, 'EXG': 7
-            };
-
-            dadosTamanhos.sort((a, b) => {
-                const tamA = a.toUpperCase().trim();
-                const tamB = b.toUpperCase().trim();
-                const numA = parseInt(tamA, 10);
-                const numB = parseInt(tamB, 10);
-                const ehNumA = !isNaN(numA);
-                const ehNumB = !isNaN(numB);
-
-                if (ehNumA && ehNumB) return numA - numB;
-                if (!ehNumA && !ehNumB) {
-                    const pesoA = ordemLetras[tamA] || 99;
-                    const pesoB = ordemLetras[tamB] || 99;
-                    return pesoA - pesoB;
-                }
-                return ehNumA ? 1 : -1;
-            });
-
             setCores(dadosCores);
-            setTamanhos(dadosTamanhos);
+            setTamanhos([...dadosTamanhos].sort(compararTamanhos));
         } catch (error) {
-            if (error instanceof ErroAutenticacao) {
-                await logout();
-                router.replace('/login');
-                return;
-            }
+            if (await tratarSessaoExpirada(error)) return;
             console.error("Erro ao carregar variações", error);
         } finally {
             setCarregando(false);
@@ -201,11 +163,13 @@ export default function ProducaoScreen() {
 
         Alert.alert(
             "Confirmar Mudança",
-            `Deseja avançar o status para "${proximoStatus}"?`,
+            proximoStatus === 'Peça Finalizada'
+                ? 'Deseja finalizar esta produção?'
+                : `Deseja avançar o status para "${proximoStatus}"?`,
             [
                 { text: "Cancelar", style: "cancel" },
                 {
-                    text: "Sim, Avançar",
+                    text: proximoStatus === 'Peça Finalizada' ? "Sim, Finalizar" : "Sim, Avançar",
                     onPress: async () => {
                         try {
                             await apiFetch(`/producoes/${id}/status`, {
@@ -229,11 +193,7 @@ export default function ProducaoScreen() {
 
                             carregarProducoes();
                         } catch (error: any) {
-                            if (error instanceof ErroAutenticacao) {
-                                await logout();
-                                router.replace('/login');
-                                return;
-                            }
+                            if (await tratarSessaoExpirada(error)) return;
                             console.error(error);
                             Alert.alert("Erro", error.message || "Falha de conexão com o servidor.");
                         }
@@ -259,11 +219,7 @@ export default function ProducaoScreen() {
                             Alert.alert("Sucesso", "Ordem de produção excluída com sucesso.");
                             carregarProducoes();
                         } catch (error: any) {
-                            if (error instanceof ErroAutenticacao) {
-                                await logout();
-                                router.replace('/login');
-                                return;
-                            }
+                            if (await tratarSessaoExpirada(error)) return;
                             console.error(error);
                             Alert.alert("Erro", error.message || "Falha de conexão com o servidor ao tentar excluir.");
                         }
@@ -279,6 +235,14 @@ export default function ProducaoScreen() {
             return;
         }
 
+        // Aceita só números inteiros maiores que zero (bloqueia "0", "-3", "2.5", "abc")
+        const qtdTexto = qtd.trim();
+        const quantidade = Number(qtdTexto);
+        if (!/^\d+$/.test(qtdTexto) || quantidade <= 0) {
+            Alert.alert("Atenção", "Informe uma quantidade válida (número inteiro maior que zero).");
+            return;
+        }
+
         try {
             await apiFetch('/producoes', {
                 method: 'POST',
@@ -287,7 +251,7 @@ export default function ProducaoScreen() {
                     nome: modeloSelecionado.nome,
                     cor: corSelecionada,
                     tamanho: tamanhoSelecionado,
-                    qtd: parseInt(qtd, 10),
+                    qtd: quantidade,
                     personalizada,
                     descricao_personalizacao: personalizada ? descricao : null,
                     status: 'Em Corte'
@@ -305,11 +269,7 @@ export default function ProducaoScreen() {
 
             carregarProducoes();
         } catch (error: any) {
-            if (error instanceof ErroAutenticacao) {
-                await logout();
-                router.replace('/login');
-                return;
-            }
+            if (await tratarSessaoExpirada(error)) return;
             console.error(error);
             Alert.alert("Erro", error.message || "Falha na conexão com o servidor.");
         }
@@ -375,7 +335,9 @@ export default function ProducaoScreen() {
                                 style={styles.btnAvancar}
                                 onPress={() => handleAvancarStatus(item.id!, status, item)}
                             >
-                                <Text style={styles.btnAvancarTexto}>Avançar ➔</Text>
+                                <Text style={styles.btnAvancarTexto}>
+                                    {status === 'Em Finalização' ? 'Finalizar ✔' : 'Avançar ➔'}
+                                </Text>
                             </TouchableOpacity>
                         )}
                     </View>

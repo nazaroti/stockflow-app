@@ -2,7 +2,8 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { apiFetch, ErroAutenticacao, logout } from '../services/api';
+import { apiFetch } from '../services/api';
+import { tratarSessaoExpirada } from '@/utils/sessao';
 
 interface Lote {
     id: string;
@@ -40,11 +41,7 @@ export default function HistoricoScreen() {
             const dados = await apiFetch('/producao/historico');
             setLotes(dados);
         } catch (err: any) {
-            if (err instanceof ErroAutenticacao) {
-                await logout();
-                router.replace('/login');
-                return;
-            }
+            if (await tratarSessaoExpirada(err)) return;
             setError(err.message || 'Erro de conexão.');
             console.error(err);
         } finally {

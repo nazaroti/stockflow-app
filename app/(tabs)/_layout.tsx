@@ -1,31 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router, Tabs } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import { Tabs } from 'expo-router';
+import React from 'react';
 import { Platform } from 'react-native';
 
 import { HapticTab } from '@/components/haptic-tab';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { getUsuarioLogado } from '../../services/api'; // ajuste o caminho conforme sua estrutura
 
+// A verificação de login fica no layout principal (app/_layout.tsx),
+// que protege as abas e também as telas fora delas.
 export default function TabLayout() {
   const colorScheme = useColorScheme();
-  const [verificado, setVerificado] = useState(false);
-
-  useEffect(() => {
-    async function verificarSessao() {
-      const usuario = await getUsuarioLogado();
-      if (!usuario) {
-        router.replace('/login');
-        return;
-      }
-      setVerificado(true);
-    }
-    verificarSessao();
-  }, []);
-
-  // Não renderiza as tabs enquanto está verificando a sessão
-  // Evita um "flash" das telas protegidas antes do redirect pro login
-  if (!verificado) return null;
 
   return (
     <Tabs
@@ -54,7 +38,7 @@ export default function TabLayout() {
         options={{
           title: 'Estoque',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "cube" : "cube-outline"} size={24} color={color} />
+            <Ionicons name={focused ? "cube" : "cube-outline"} size={24} color={color as string} />
           ),
         }}
       />
@@ -65,7 +49,7 @@ export default function TabLayout() {
         options={{
           title: 'Produção',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "hammer" : "hammer-outline"} size={24} color={color} />
+            <Ionicons name={focused ? "hammer" : "hammer-outline"} size={24} color={color as string} />
           ),
         }}
       />
@@ -76,7 +60,7 @@ export default function TabLayout() {
         options={{
           title: 'Menu',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "grid" : "grid-outline"} size={24} color={color} />
+            <Ionicons name={focused ? "grid" : "grid-outline"} size={24} color={color as string} />
           ),
         }}
       />
