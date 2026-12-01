@@ -40,6 +40,7 @@ interface Produto {
   cor: string;
   tamanho: string;
   qtd: number;
+  estoque_ideal?: number; // ideal por variação, definido na tela Produtos (padrão 2)
   categoria_id?: number;
   personalizada?: boolean;
   descricao_personalizacao?: string;
@@ -92,6 +93,10 @@ const agruparEOrdenarProdutos = (listaProdutos: Produto[]): ProdutoAgrupado[] =>
 };
 
 // Extrai uma mensagem de erro amigável, com fallback padrão.
+// Estoque baixo = abaixo do ideal do produto (editado na tela Produtos). Ideal 0 = sem alerta.
+const IDEAL_PADRAO = 2;
+const abaixoDoIdeal = (v: Produto): boolean => v.qtd < (v.estoque_ideal ?? IDEAL_PADRAO);
+
 const mensagemDeErro = (error: unknown, fallback: string): string =>
   error instanceof Error && error.message ? error.message : fallback;
 
@@ -198,6 +203,22 @@ export default function HomeScreen() {
       setCarregando(false);
     },
     [chamarApi]
+  );
+
+  // Ao voltar para esta aba, recarrega a lista que estava aberta (categoria ou busca):
+  // assim, quantidades e estoque ideal alterados em outras telas já aparecem atualizados.
+  const listaAbertaRef = useRef({ categoriaSelecionada, nomeCategoriaSelecionada, emBusca, termoBusca });
+  listaAbertaRef.current = { categoriaSelecionada, nomeCategoriaSelecionada, emBusca, termoBusca };
+
+  useFocusEffect(
+    useCallback(() => {
+      const aberta = listaAbertaRef.current;
+      if (aberta.categoriaSelecionada !== null) {
+        selecionarCategoria(aberta.categoriaSelecionada, aberta.nomeCategoriaSelecionada);
+      } else if (aberta.emBusca && aberta.termoBusca.trim()) {
+        buscarProdutos(aberta.termoBusca.trim());
+      }
+    }, [selecionarCategoria, buscarProdutos])
   );
 
   const voltarParaCategorias = useCallback(() => {
@@ -386,10 +407,11 @@ export default function HomeScreen() {
   const renderItemAgrupado = useCallback(
     ({ item }: { item: ProdutoAgrupado }) => {
       const aberto = skuExpandido === item.skuBase;
-      const temEstoqueBaixo = item.variacoes.some((v) => v.qtd <= 1);
+      const temEstoqueBaixo = item.variacoes.some(abaixoDoIdeal);
       const tamanhosCriticos = Array.from(
-        new Set(item.variacoes.filter((v) => v.qtd <= 1).map((v) => v.tamanho))
+        new Set(item.variacoes.filter(abaixoDoIdeal).map((v) => v.tamanho))
       ).join(', ');
+      const idealDoProduto = item.variacoes[0]?.estoque_ideal ?? IDEAL_PADRAO;
 
       return (
         <View
@@ -417,7 +439,10 @@ export default function HomeScreen() {
                 )}
               </View>
               <Text style={styles.nome}>{item.nome}</Text>
-              <Text style={styles.subtituloVariacoes}>{item.variacoes.length} variações disponíveis</Text>
+              <Text style={styles.subtituloVariacoes}>
+                {item.variacoes.length} variações disponíveis
+                {idealDoProduto > 0 ? ` · ideal ${idealDoProduto} por variação` : ''}
+              </Text>
             </View>
             <Feather name={aberto ? 'chevron-up' : 'chevron-down'} size={20} color="#888" />
           </TouchableOpacity>
@@ -430,7 +455,7 @@ export default function HomeScreen() {
               </View>
 
               {item.variacoes.map((v) => {
-                const estoqueBaixo = v.qtd <= 1;
+                const estoqueBaixo = abaixoDoIdeal(v);
                 return (
                   <View key={v.id} style={styles.linhaVariacao}>
                     <View style={{ flex: 2 }}>

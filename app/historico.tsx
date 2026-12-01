@@ -4,6 +4,7 @@ import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { apiFetch } from '../services/api';
 import { tratarSessaoExpirada } from '@/utils/sessao';
+import { LinhaDoTempoOP } from '@/components/producao/linha-do-tempo-op';
 
 interface Lote {
     id: string;
@@ -14,6 +15,9 @@ interface Lote {
     modelo: string;
     personalizada: boolean;
     descricao_personalizacao?: string;
+    cor: string;
+    tamanho: string;
+    finalizadaPor: string | null;
 }
 
 type TipoPeca = 'todos' | 'normais' | 'personalizados';
@@ -33,6 +37,9 @@ export default function HistoricoScreen() {
     const [filtroTipo, setFiltroTipo] = useState<TipoPeca>('todos');
     const [filtroPeriodo, setFiltroPeriodo] = useState<Periodo>('semana');
     const [filtroModelo, setFiltroModelo] = useState<string>('todos');
+
+    // OP cuja linha do tempo está aberta
+    const [opHistorico, setOpHistorico] = useState<number | null>(null);
 
     const buscarHistorico = async () => {
         try {
@@ -81,7 +88,7 @@ export default function HistoricoScreen() {
     const renderLote = ({ item }: { item: Lote }) => {
         const borderColor = item.personalizada ? '#9c27b0' : '#121212';
         return (
-            <TouchableOpacity style={[styles.card, { borderLeftColor: borderColor }]} onPress={() => console.log(item.codigoOP)}>
+            <TouchableOpacity style={[styles.card, { borderLeftColor: borderColor }]} onPress={() => setOpHistorico(Number(item.id))}>
                 <View style={styles.cardHeader}>
                     <View style={styles.codigoContainer}>
                         <Text style={styles.codigoText}>{item.codigoOP}</Text>
@@ -102,6 +109,10 @@ export default function HistoricoScreen() {
                         </Text>
                     </View>
                 )}
+                <Text style={styles.finalizadaPorText}>
+                    {item.cor} {item.tamanho}
+                    {item.finalizadaPor ? ` · finalizada por ${item.finalizadaPor}` : ''} · toque para ver o histórico
+                </Text>
                 <View style={styles.footerRow}>
                     <Text style={styles.labelTotal}>Total produzido:</Text>
                     <Text style={styles.qtdText}>{item.quantidadeTotal} unds</Text>
@@ -239,11 +250,14 @@ export default function HistoricoScreen() {
                     }
                 />
             )}
+
+            <LinhaDoTempoOP opId={opHistorico} onFechar={() => setOpHistorico(null)} />
         </View>
     );
 }
 
 const styles = StyleSheet.create({
+    finalizadaPorText: { fontSize: 12, color: '#888', marginTop: 4 },
     container: { flex: 1, backgroundColor: '#F5F5F7', paddingHorizontal: 16, paddingTop: 50 },
     headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 },
     btnVoltar: { paddingVertical: 5, flexDirection: 'row', alignItems: 'center' },

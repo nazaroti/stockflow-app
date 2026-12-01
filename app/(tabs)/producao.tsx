@@ -16,6 +16,7 @@ import { Alert } from '@/utils/alerta';
 
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { apiFetch } from '../../services/api';
+import { LinhaDoTempoOP } from '@/components/producao/linha-do-tempo-op';
 import { compararModelos, compararTamanhos } from '@/utils/ordenacao';
 import { tratarSessaoExpirada } from '@/utils/sessao';
 
@@ -36,6 +37,10 @@ interface Producao {
     descricao_personalizacao: string | null;
     data_criacao?: string;
     status?: string;
+    origem?: 'app' | 'mercado_livre';
+    criado_por_nome?: string | null;
+    ultima_acao_por?: string | null;
+    pode_cancelar?: boolean;
 }
 
 interface SecaoProducao {
@@ -68,6 +73,11 @@ export default function ProducaoScreen() {
 
     const [carregando, setCarregando] = useState(false);
 
+    // Linha do tempo (todos) e cancelamento (conforme pode_cancelar de cada OP)
+    const [opHistorico, setOpHistorico] = useState<number | null>(null);
+    const [opCancelar, setOpCancelar] = useState<Producao | null>(null);
+    const [motivoCancelamento, setMotivoCancelamento] = useState('');
+    const [cancelando, setCancelando] = useState(false);
 
     // Carrega os modelos e a lista de produções ao montar o componente
     useFocusEffect(
@@ -196,6 +206,7 @@ export default function ProducaoScreen() {
                             if (await tratarSessaoExpirada(error)) return;
                             console.error(error);
                             Alert.alert("Erro", error.message || "Falha de conexão com o servidor.");
+                            carregarProducoes(); // ex.: outra pessoa já avançou esta OP
                         }
                     }
                 }
@@ -203,30 +214,31 @@ export default function ProducaoScreen() {
         );
     };
 
-    // Nova função para deletar a ordem de produção com Alerta de Confirmação
-    const handleDeletarProducao = async (id: number, nome: string) => {
-        Alert.alert(
-            "⚠️ Excluir Ordem de Produção",
-            `Tem certeza que deseja apagar a produção de "${nome}"? Esta ação não pode ser desfeita.`,
-            [
-                { text: "Cancelar", style: "cancel" },
-                {
-                    text: "Excluir",
-                    style: "destructive",
-                    onPress: async () => {
-                        try {
-                            await apiFetch(`/producoes/${id}`, { method: 'DELETE' });
-                            Alert.alert("Sucesso", "Ordem de produção excluída com sucesso.");
-                            carregarProducoes();
-                        } catch (error: any) {
-                            if (await tratarSessaoExpirada(error)) return;
-                            console.error(error);
-                            Alert.alert("Erro", error.message || "Falha de conexão com o servidor ao tentar excluir.");
-                        }
-                    }
-                }
-            ]
-        );
+    // Cancelar OP: a OP não é apagada, fica registrada como cancelada com o motivo
+    const abrirCancelamento = (item: Producao) => {
+        setMotivoCancelamento('');
+        setOpCancelar(item);
+    };
+
+    const confirmarCancelamento = async () => {
+        if (!opCancelar?.id || cancelando) return;
+        setCancelando(true);
+        try {
+            await apiFetch(`/producoes/${opCancelar.id}/cancelar`, {
+                method: 'POST',
+                body: JSON.stringify({ motivo: motivoCancelamento.trim() || null })
+            });
+            setOpCancelar(null);
+            Alert.alert("OP cancelada", "A ordem de produção foi cancelada e ficou registrada no histórico.");
+            carregarProducoes();
+        } catch (error: any) {
+            if (await tratarSessaoExpirada(error)) return;
+            console.error(error);
+            Alert.alert("Erro", error.message || "Falha de conexão com o servidor ao tentar cancelar.");
+            carregarProducoes();
+        } finally {
+            setCancelando(false);
+        }
     };
 
     const handleSalvarOrdem = async () => {
@@ -298,11 +310,17 @@ export default function ProducaoScreen() {
                         SKU: {item.sku} | Cor: {item.cor} | Tam: {item.tamanho}
                     </Text>
 
-                    {/* Linha de baixo: Apenas a data de criação */}
+                    {/* Linha de baixo: data de criação e quem criou */}
                     {item.data_criacao && (
                         <Text style={styles.txtDataCard}>
                             {new Date(item.data_criacao).toLocaleDateString('pt-BR')}
+                            {item.origem === 'mercado_livre'
+                                ? ' · gerada pelo Mercado Livre'
+                                : item.criado_por_nome ? ` · criada por ${item.criado_por_nome}` : ''}
                         </Text>
+                    )}
+                    {item.ultima_acao_por && status !== 'Em Corte' && (
+                        <Text style={styles.txtDataCard}>Última ação: {item.ultima_acao_por}</Text>
                     )}
                 </View>
 
@@ -319,13 +337,26 @@ export default function ProducaoScreen() {
                     <Text style={[styles.txtStatus, { color: coresStatus[status] }]}>● {status}</Text>
 
                     <View style={styles.grupoBotoesCard}>
-                        {/* Botão Deletar (Escondido se finalizado) */}
-                        {item.id !== undefined && status !== 'Peça Finalizada' && (
+                        {/* Linha do tempo (todos) */}
+                        {item.id !== undefined && (
                             <TouchableOpacity
                                 style={styles.btnDeletar}
-                                onPress={() => handleDeletarProducao(item.id!, item.nome)}
+                                onPress={() => setOpHistorico(item.id!)}
+                                accessibilityLabel="Ver histórico da OP"
                             >
-                                <Text style={styles.btnDeletarTexto}>🗑️</Text>
+                                <Text style={styles.btnDeletarTexto}>🕘</Text>
+                            </TouchableOpacity>
+                        )}
+
+                        {/* Cancelar OP: o servidor diz se este usuário pode (dono: qualquer uma;
+                            funcionário: só as criadas por funcionários, não as do ML nem do dono) */}
+                        {item.pode_cancelar && item.id !== undefined && status !== 'Peça Finalizada' && (
+                            <TouchableOpacity
+                                style={[styles.btnDeletar, { marginLeft: 8 }]}
+                                onPress={() => abrirCancelamento(item)}
+                                accessibilityLabel="Cancelar OP"
+                            >
+                                <Text style={styles.btnDeletarTexto}>🚫</Text>
                             </TouchableOpacity>
                         )}
 
@@ -443,6 +474,44 @@ export default function ProducaoScreen() {
                     </View>
                 )}
             />
+
+            <LinhaDoTempoOP opId={opHistorico} onFechar={() => setOpHistorico(null)} />
+
+            {/* MODAL DE CANCELAMENTO DE OP */}
+            <Modal visible={opCancelar !== null} animationType="fade" transparent onRequestClose={() => setOpCancelar(null)}>
+                <View style={styles.modalContainer}>
+                    <View style={styles.modalConteudoCurto}>
+                        <Text style={styles.modalTitulo}>Cancelar OP #{opCancelar?.id}</Text>
+                        <Text style={styles.txtCancelamento}>
+                            {opCancelar?.nome} · {opCancelar?.cor} {opCancelar?.tamanho} · {opCancelar?.qtd} un
+                        </Text>
+                        <Text style={styles.txtCancelamento}>
+                            A OP sai da lista, mas fica registrada no histórico com seu nome e o motivo.
+                        </Text>
+                        <TextInput
+                            style={styles.inputDescricao}
+                            placeholder="Motivo (opcional)"
+                            multiline
+                            numberOfLines={3}
+                            maxLength={500}
+                            value={motivoCancelamento}
+                            onChangeText={setMotivoCancelamento}
+                        />
+                        <TouchableOpacity
+                            style={[styles.botaoSalvar, { backgroundColor: '#C0392B', marginTop: 0 }, cancelando && { opacity: 0.6 }]}
+                            onPress={confirmarCancelamento}
+                            disabled={cancelando}
+                        >
+                            {cancelando
+                                ? <ActivityIndicator color="#fff" />
+                                : <Text style={styles.botaoTexto}>Cancelar OP</Text>}
+                        </TouchableOpacity>
+                        <TouchableOpacity style={styles.modalBotaoFechar} onPress={() => setOpCancelar(null)} disabled={cancelando}>
+                            <Text style={styles.modalBotaoFecharTexto}>Voltar</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
 
             {/* MODAIS DE SELEÇÃO DINÂMICA (MODELO) */}
             <Modal visible={modalModeloVisivel} animationType="slide" transparent>
@@ -564,14 +633,16 @@ const styles = StyleSheet.create({
     txtDescricaoPersonalizacao: { fontSize: 12, color: '#555', fontStyle: 'italic', marginTop: 2 },
     txtListaVazia: { textAlign: 'center', color: '#aaa', fontStyle: 'italic', marginVertical: 12, fontSize: 13, paddingHorizontal: 20 },
     linhaStatus: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#eee' },
-    txtStatus: { fontSize: 13, fontWeight: 'bold' },
+    // O status ocupa o espaço que sobrar e quebra a linha se for longo, sem empurrar os botões
+    txtStatus: { fontSize: 13, fontWeight: 'bold', flex: 1, flexShrink: 1, marginRight: 10 },
 
     // Alinhamento dos botões no card
-    grupoBotoesCard: { flexDirection: 'row', alignItems: 'center' },
+    grupoBotoesCard: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
     btnAvancar: { backgroundColor: '#222', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 4, marginLeft: 8 },
     btnAvancarTexto: { color: '#fff', fontSize: 12, fontWeight: '600' },
     btnDeletar: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#dcdcdc', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 4, justifyContent: 'center', alignItems: 'center' },
     btnDeletarTexto: { fontSize: 12 },
+    txtCancelamento: { fontSize: 13, color: '#555', textAlign: 'center', marginBottom: 10 },
 
     modalContainer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 20 },
     modalConteudo: { backgroundColor: '#fff', width: '100%', maxHeight: '80%', borderRadius: 10, padding: 20 },

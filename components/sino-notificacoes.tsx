@@ -47,7 +47,7 @@ export function SinoNotificacoes() {
   return (
     <TouchableOpacity
       style={styles.botao}
-      onPress={() => router.push('/vendas')}
+      onPress={() => router.push('/vendas?aba=pendencias')}
       accessibilityRole="button"
       accessibilityLabel={rotulo}
     >

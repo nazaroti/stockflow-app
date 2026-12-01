@@ -1,9 +1,17 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { getUsuarioLogado } from '@/services/api';
 
 export default function MenuGeralScreen() {
+    // O card de Vendas (histórico + Mercado Livre) só aparece para o dono
+    const [ehDono, setEhDono] = useState(false);
+
+    useEffect(() => {
+        getUsuarioLogado().then((usuario) => setEhDono(usuario?.papel === 'dono'));
+    }, []);
+
     return (
         <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
             <Text style={styles.titulo}>Painel Geral de Controle</Text>
@@ -18,23 +26,25 @@ export default function MenuGeralScreen() {
                     <Text style={styles.cardSub}>Lotes antigos e finalizados</Text>
                 </TouchableOpacity>
 
-                {/* 📦 Vendas */}
-                <TouchableOpacity style={styles.cardMenu} onPress={() => router.push('/vendas')}>
-                    <View style={styles.containerIcone}>
-                        {/* MaterialCommunityIcons tem ícones ótimos para logística */}
-                        <MaterialCommunityIcons name="truck-delivery-outline" size={34} color="#b1853a" />
-                    </View>
-                    <Text style={styles.cardTitulo}>Vendas</Text>
-                    <Text style={styles.cardSub}>Despaches e Mercado Livre</Text>
-                </TouchableOpacity>
+                {/* 📦 Vendas — só para o dono */}
+                {ehDono && (
+                    <TouchableOpacity style={styles.cardMenu} onPress={() => router.push('/vendas')}>
+                        <View style={styles.containerIcone}>
+                            {/* MaterialCommunityIcons tem ícones ótimos para logística */}
+                            <MaterialCommunityIcons name="truck-delivery-outline" size={34} color="#b1853a" />
+                        </View>
+                        <Text style={styles.cardTitulo}>Vendas</Text>
+                        <Text style={styles.cardSub}>Histórico e Mercado Livre</Text>
+                    </TouchableOpacity>
+                )}
 
-                {/* 🏷️ Produtos (Desempenho) */}
-                <TouchableOpacity style={styles.cardMenu} onPress={() => router.push('/desempenho')}>
+                {/* 🏷️ Produtos: edição dos produtos (estoque ideal) */}
+                <TouchableOpacity style={styles.cardMenu} onPress={() => router.push('/produtos')}>
                     <View style={styles.containerIcone}>
                         <Ionicons name="pricetags-outline" size={30} color="#b1853a" />
                     </View>
                     <Text style={styles.cardTitulo}>Produtos</Text>
-                    <Text style={styles.cardSub}>Desempenho dos Produtos</Text>
+                    <Text style={styles.cardSub}>Editar produtos e estoque ideal</Text>
                 </TouchableOpacity>
             </View>
         </ScrollView>
