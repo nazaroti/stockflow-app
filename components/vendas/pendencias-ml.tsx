@@ -1,6 +1,6 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { apiFetch } from '@/services/api';
 import { tratarSessaoExpirada } from '@/utils/sessao';
@@ -91,10 +91,16 @@ function agruparPorAnuncio(pedidos: PedidoPendente[]): AnuncioPendente[] {
 /**
  * Vendas do Mercado Livre que não baixaram o estoque, agrupadas por anúncio.
  * onContagem informa ao contêiner quantas vendas estão pendentes (selo da aba).
+ * onSincronizar: puxar a lista para baixo sincroniza com o Mercado Livre antes de recarregar.
  */
-export function PendenciasML({ onContagem }: { onContagem?: (n: number) => void }) {
+export function PendenciasML({ onContagem, onSincronizar, versaoSync = 0 }: {
+    onContagem?: (n: number) => void;
+    onSincronizar?: () => Promise<void>;
+    versaoSync?: number;
+}) {
     const [pedidos, setPedidos] = useState<PedidoPendente[]>([]);
     const [loading, setLoading] = useState(true);
+    const [sincronizando, setSincronizando] = useState(false);
     const [reprocessando, setReprocessando] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -122,6 +128,22 @@ export function PendenciasML({ onContagem }: { onContagem?: (n: number) => void 
             buscarPendencias();
         }, [buscarPendencias])
     );
+
+    // Recarrega quando uma sincronização com o ML termina (gesto de puxar ou toque na linha de status)
+    useEffect(() => {
+        if (versaoSync > 0) buscarPendencias();
+    }, [versaoSync, buscarPendencias]);
+
+    // Gesto de puxar para baixo = "Sincronizar agora" com o Mercado Livre (a recarga vem pelo versaoSync)
+    const puxarParaAtualizar = async () => {
+        if (!onSincronizar) return buscarPendencias();
+        setSincronizando(true);
+        try {
+            await onSincronizar();
+        } finally {
+            setSincronizando(false);
+        }
+    };
 
     const tentarNovamente = async () => {
         try {
@@ -201,8 +223,8 @@ export function PendenciasML({ onContagem }: { onContagem?: (n: number) => void 
             renderItem={renderAnuncio}
             contentContainerStyle={styles.listContainer}
             showsVerticalScrollIndicator={false}
-            refreshing={loading}
-            onRefresh={buscarPendencias}
+            refreshing={sincronizando || loading}
+            onRefresh={puxarParaAtualizar}
             ListHeaderComponent={
                 anuncios.length > 0 ? (
                     <View style={styles.resumo}>

@@ -18,6 +18,9 @@ interface Lote {
     cor: string;
     tamanho: string;
     finalizadaPor: string | null;
+    origem?: 'app' | 'mercado_livre';
+    pedidoML?: string | null;
+    entregueAoPedido?: boolean;
 }
 
 type TipoPeca = 'todos' | 'normais' | 'personalizados';
@@ -86,12 +89,18 @@ export default function HistoricoScreen() {
     });
 
     const renderLote = ({ item }: { item: Lote }) => {
-        const borderColor = item.personalizada ? '#9c27b0' : '#121212';
+        const vendaML = item.origem === 'mercado_livre';
+        const borderColor = vendaML ? '#F2D600' : item.personalizada ? '#9c27b0' : '#121212';
         return (
             <TouchableOpacity style={[styles.card, { borderLeftColor: borderColor }]} onPress={() => setOpHistorico(Number(item.id))}>
                 <View style={styles.cardHeader}>
                     <View style={styles.codigoContainer}>
                         <Text style={styles.codigoText}>{item.codigoOP}</Text>
+                        {vendaML && (
+                            <View style={[styles.badgePersonalizado, { backgroundColor: '#FFE600' }]}>
+                                <Text style={[styles.badgeText, { color: '#2D3277' }]}>Venda ML</Text>
+                            </View>
+                        )}
                         {item.personalizada && (
                             <View style={styles.badgePersonalizado}>
                                 <Text style={styles.badgeText}>Personalizada</Text>
@@ -108,6 +117,11 @@ export default function HistoricoScreen() {
                             {item.descricao_personalizacao}
                         </Text>
                     </View>
+                )}
+                {vendaML && item.pedidoML && (
+                    <Text style={styles.finalizadaPorText}>
+                        Pedido {item.pedidoML} · {item.entregueAoPedido ? 'peças entregues ao cliente (fora do estoque)' : 'peças entraram no estoque'}
+                    </Text>
                 )}
                 <Text style={styles.finalizadaPorText}>
                     {item.cor} {item.tamanho}

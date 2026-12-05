@@ -41,7 +41,13 @@ interface Producao {
     criado_por_nome?: string | null;
     ultima_acao_por?: string | null;
     pode_cancelar?: boolean;
+    pedido_ml_id?: string | null;      // OP gerada por venda do ML: pedido que ela atende
+    entregue_ao_pedido?: boolean;      // finalizada com o pedido ativo: peças foram para o cliente
+    pedido_ml_status?: string | null;  // situação da venda no app ('baixado', 'estornado' = cancelada...)
 }
+
+// OP de venda do ML ainda a entregar: as peças já estão vendidas, por isso tem prioridade
+const ehVendaML = (op: Producao) => op.origem === 'mercado_livre';
 
 interface SecaoProducao {
     title: string;
@@ -128,7 +134,10 @@ export default function ProducaoScreen() {
             const SETE_DIAS_EM_MS = 7 * 24 * 60 * 60 * 1000;
             const limiteTempo = AGORA - SETE_DIAS_EM_MS;
 
-            const ativas = dadosOrdenados.filter(op => op.status !== 'Peça Finalizada');
+            // Vendas do ML primeiro (peças já vendidas, cliente esperando); dentro de cada grupo, mais novas primeiro
+            const ativas = dadosOrdenados
+                .filter(op => op.status !== 'Peça Finalizada')
+                .sort((a, b) => Number(ehVendaML(b)) - Number(ehVendaML(a)));
 
             const finalizadas = dadosOrdenados.filter(op => {
                 if (op.status !== 'Peça Finalizada') return false;
@@ -165,40 +174,51 @@ export default function ProducaoScreen() {
     };
 
     const handleAvancarStatus = async (id: number, statusAtual: string, item: Producao) => {
-        const passos = ['Em Corte', 'Em Preparação', 'Em Costura', 'Em Finalização', 'Peça Finalizada'];
+        const passos = ['Pendente', 'Em Corte', 'Em Preparação', 'Em Costura', 'Em Finalização', 'Peça Finalizada'];
         const proximoIndex = passos.indexOf(statusAtual) + 1;
         if (proximoIndex >= passos.length) return;
 
         const proximoStatus = passos[proximoIndex];
 
+        // Mesma regra do servidor: as peças só vão para o cliente se a venda ainda está ativa
+        // ('baixado'). Venda cancelada (ou pedido arquivado) -> as peças entram no estoque.
+        const avisoFinalizar = !item.pedido_ml_id
+            ? 'Deseja finalizar esta produção?'
+            : item.pedido_ml_status === 'baixado'
+                ? `Deseja finalizar esta produção?\n\nAs peças já foram vendidas no Mercado Livre (pedido ${item.pedido_ml_id}): elas vão para o cliente e não entram no estoque.`
+                : `Deseja finalizar esta produção?\n\nA venda do Mercado Livre (pedido ${item.pedido_ml_id}) foi cancelada: as ${item.qtd} peça(s) vão para o estoque.`;
+
         Alert.alert(
             "Confirmar Mudança",
             proximoStatus === 'Peça Finalizada'
-                ? 'Deseja finalizar esta produção?'
-                : `Deseja avançar o status para "${proximoStatus}"?`,
+                ? avisoFinalizar
+                : statusAtual === 'Pendente'
+                    ? 'Deseja iniciar a produção desta OP? Ela passa para "Em Corte".'
+                    : `Deseja avançar o status para "${proximoStatus}"?`,
             [
                 { text: "Cancelar", style: "cancel" },
                 {
-                    text: proximoStatus === 'Peça Finalizada' ? "Sim, Finalizar" : "Sim, Avançar",
+                    text: proximoStatus === 'Peça Finalizada' ? "Sim, Finalizar" : statusAtual === 'Pendente' ? "Sim, Iniciar" : "Sim, Avançar",
                     onPress: async () => {
                         try {
-                            await apiFetch(`/producoes/${id}/status`, {
+                            const resposta: { destino?: 'estoque' | 'pedido_ml' | 'personalizada' | null } = await apiFetch(`/producoes/${id}/status`, {
                                 method: 'PUT',
                                 body: JSON.stringify({ status: proximoStatus })
                             });
 
                             if (proximoStatus === 'Peça Finalizada') {
-                                const ehPersonalizada = item.personalizada === true ||
-                                    item.personalizada as any === 1 ||
-                                    String(item.personalizada).toLowerCase() === 'true';
-
-                                if (ehPersonalizada) {
+                                // O servidor diz para onde as peças foram
+                                if (resposta?.destino === 'pedido_ml') {
+                                    Alert.alert("Sucesso", `Lote finalizado! ${item.qtd} unidade(s) separadas para o pedido ${item.pedido_ml_id} do Mercado Livre. O estoque não foi alterado.`);
+                                } else if (resposta?.destino === 'personalizada') {
                                     Alert.alert("Sucesso", "Produção finalizada! Peça personalizada não foi enviada ao estoque.");
                                 } else {
                                     Alert.alert("Sucesso", `Lote finalizado! ${item.qtd} unidades foram adicionadas ao estoque com sucesso.`);
                                 }
                             } else {
-                                Alert.alert("Sucesso", `Status avançado para "${proximoStatus}".`);
+                                Alert.alert("Sucesso", statusAtual === 'Pendente'
+                                    ? 'Produção iniciada! A OP está "Em Corte".'
+                                    : `Status avançado para "${proximoStatus}".`);
                             }
 
                             carregarProducoes();
@@ -266,11 +286,11 @@ export default function ProducaoScreen() {
                     qtd: quantidade,
                     personalizada,
                     descricao_personalizacao: personalizada ? descricao : null,
-                    status: 'Em Corte'
+                    status: 'Pendente'
                 })
             });
 
-            Alert.alert("Sucesso", "Ordem de Produção iniciada com sucesso!");
+            Alert.alert("Sucesso", "Ordem de Produção criada! Ela está Pendente: toque em Iniciar quando a produção começar.");
 
             setModeloSelecionado(null);
             setCorSelecionada('');
@@ -288,9 +308,10 @@ export default function ProducaoScreen() {
     };
 
     const renderItemProducao = ({ item }: { item: Producao }) => {
-        const status = item.status || 'Em Corte';
+        const status = item.status || 'Pendente';
         const coresStatus: Record<string, string> = {
-            'Em Corte': '#777',
+            'Pendente': '#999',
+            'Em Corte': '#555',
             'Em Preparação': '#4A90E2',
             'Em Costura': '#F5A623',
             'Em Finalização': '#9013FE',
@@ -298,7 +319,25 @@ export default function ProducaoScreen() {
         };
 
         return (
-            <View style={[styles.cardItemProducao, status === 'Peça Finalizada' && styles.cardFinalizado]}>
+            <View style={[
+                styles.cardItemProducao,
+                ehVendaML(item) && styles.cardVendaML,
+                status === 'Peça Finalizada' && styles.cardFinalizado,
+            ]}>
+                {/* Rótulo da venda do Mercado Livre */}
+                {ehVendaML(item) && (
+                    <View style={styles.faixaVendaML}>
+                        <Text style={styles.faixaVendaMLTitulo}>
+                            🛒 VENDA ML
+                        </Text>
+                        <Text style={styles.faixaVendaMLTexto}>
+                            {item.pedido_ml_id ? `Pedido ${item.pedido_ml_id}` : 'Mercado Livre'}
+                            {status === 'Peça Finalizada'
+                                ? (item.entregue_ao_pedido ? ' · entregue ao cliente' : ' · entrou no estoque')
+                                : item.pedido_ml_status === 'estornado' ? ' · venda cancelada: peças irão para o estoque' : ''}
+                        </Text>
+                    </View>
+                )}
                 <View style={styles.topoCard}>
                     <Text style={styles.nomeJaqueta}>{item.nome}</Text>
                     <Text style={styles.badgeQtd}>{item.qtd} un</Text>
@@ -319,7 +358,7 @@ export default function ProducaoScreen() {
                                 : item.criado_por_nome ? ` · criada por ${item.criado_por_nome}` : ''}
                         </Text>
                     )}
-                    {item.ultima_acao_por && status !== 'Em Corte' && (
+                    {item.ultima_acao_por && status !== 'Pendente' && (
                         <Text style={styles.txtDataCard}>Última ação: {item.ultima_acao_por}</Text>
                     )}
                 </View>
@@ -367,7 +406,7 @@ export default function ProducaoScreen() {
                                 onPress={() => handleAvancarStatus(item.id!, status, item)}
                             >
                                 <Text style={styles.btnAvancarTexto}>
-                                    {status === 'Em Finalização' ? 'Finalizar ✔' : 'Avançar ➔'}
+                                    {status === 'Pendente' ? 'Iniciar ▶' : status === 'Em Finalização' ? 'Finalizar ✔' : 'Avançar ➔'}
                                 </Text>
                             </TouchableOpacity>
                         )}
@@ -623,6 +662,11 @@ const styles = StyleSheet.create({
 
     cardItemProducao: { backgroundColor: '#fff', padding: 16, borderRadius: 8, marginHorizontal: 16, marginBottom: 10, borderWidth: 1, borderColor: '#e0e0e0', elevation: 1 },
     cardFinalizado: { backgroundColor: '#ececec', opacity: 0.75 },
+    // OP de venda do Mercado Livre: borda e faixa amarelas (cor do ML)
+    cardVendaML: { borderColor: '#F2D600', borderWidth: 2, borderLeftWidth: 8, backgroundColor: '#FFFCE8' },
+    faixaVendaML: { backgroundColor: '#FFE600', borderRadius: 6, paddingHorizontal: 10, paddingVertical: 6, marginBottom: 10 },
+    faixaVendaMLTitulo: { fontSize: 12, fontWeight: '800', color: '#2D3277', letterSpacing: 0.5 },
+    faixaVendaMLTexto: { fontSize: 11, color: '#2D3277', marginTop: 2 },
     topoCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
     nomeJaqueta: { fontSize: 16, fontWeight: 'bold', color: '#333', flex: 1 },
     badgeQtd: { backgroundColor: '#E5A059', color: '#fff', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12, fontSize: 12, fontWeight: 'bold', marginLeft: 12, overflow: 'hidden' },

@@ -1,6 +1,6 @@
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     FlatList,
@@ -82,7 +82,12 @@ function seloDaSituacao(item: ItemHistorico) {
     return { texto: item.tipo === 'devolucao' ? 'Devolvida' : 'Concluída', cor: '#2e7d32' };
 }
 
-export function HistoricoVendas({ mostrarFiltros }: { mostrarFiltros: boolean }) {
+export function HistoricoVendas({ mostrarFiltros, onSincronizar, versaoSync = 0 }: {
+    mostrarFiltros: boolean;
+    onSincronizar?: () => Promise<void>;
+    versaoSync?: number;
+}) {
+    const [sincronizando, setSincronizando] = useState(false);
     const [origem, setOrigem] = useState<Origem>(ORIGEM_PADRAO);
     const [periodo, setPeriodo] = useState<Periodo>(PERIODO_PADRAO);
     const [filtroSku, setFiltroSku] = useState<string>(SKU_TODOS);
@@ -161,6 +166,26 @@ export function HistoricoVendas({ mostrarFiltros }: { mostrarFiltros: boolean })
             carregarSkus();
         }, [carregarSkus])
     );
+
+    // Recarrega quando uma sincronização com o ML termina (gesto de puxar ou toque na linha de status)
+    useEffect(() => {
+        if (versaoSync > 0) {
+            carregar();
+            carregarSkus();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [versaoSync]);
+
+    // Gesto de puxar para baixo = "Sincronizar agora" com o Mercado Livre (a recarga vem pelo versaoSync)
+    const puxarParaAtualizar = async () => {
+        if (!onSincronizar) return carregar();
+        setSincronizando(true);
+        try {
+            await onSincronizar();
+        } finally {
+            setSincronizando(false);
+        }
+    };
 
     const carregarMais = async () => {
         if (!temMais || carregandoMais || loading) return;
@@ -350,8 +375,8 @@ export function HistoricoVendas({ mostrarFiltros }: { mostrarFiltros: boolean })
                     renderItem={renderItem}
                     contentContainerStyle={styles.listContainer}
                     showsVerticalScrollIndicator={false}
-                    refreshing={loading}
-                    onRefresh={carregar}
+                    refreshing={sincronizando || loading}
+                    onRefresh={puxarParaAtualizar}
                     onEndReached={carregarMais}
                     onEndReachedThreshold={0.4}
                     ListFooterComponent={carregandoMais ? <ActivityIndicator style={{ marginVertical: 12 }} color="#b1853a" /> : undefined}

@@ -8,7 +8,7 @@ import { tratarSessaoExpirada } from '@/utils/sessao';
 
 interface EventoOP {
     id: number;
-    acao: 'CRIADA' | 'ETAPA' | 'FINALIZADA' | 'CANCELADA';
+    acao: 'CRIADA' | 'ETAPA' | 'FINALIZADA' | 'CANCELADA' | 'DEVOLVIDA';
     status_anterior: string | null;
     status_novo: string;
     origem: 'app' | 'mercado_livre' | 'migracao';
@@ -18,7 +18,10 @@ interface EventoOP {
 }
 
 interface DadosOP {
-    op: { id: number; sku: string; nome: string; cor: string; tamanho: string; qtd: number; status: string; origem: string };
+    op: {
+        id: number; sku: string; nome: string; cor: string; tamanho: string; qtd: number; status: string; origem: string;
+        personalizada?: boolean; pedido_ml_id?: string | null;
+    };
     eventos: EventoOP[];
 }
 
@@ -27,13 +30,22 @@ const COR_ACAO: Record<EventoOP['acao'], string> = {
     ETAPA: '#F5A623',
     FINALIZADA: '#2ECC71',
     CANCELADA: '#E74C3C',
+    DEVOLVIDA: '#9013FE',
 };
 
-function descreverEvento(e: EventoOP): string {
+function descreverEvento(e: EventoOP, op: DadosOP['op']): string {
     switch (e.acao) {
         case 'CRIADA': return 'OP criada';
-        case 'FINALIZADA': return 'Finalizada (peças no estoque)';
+        // OP de venda do ML: o motivo diz se as peças foram para o cliente ou para o estoque
+        case 'FINALIZADA':
+            if (e.motivo) return 'OP finalizada';
+            return op.personalizada ? 'Finalizada (sob medida, fora do estoque)' : 'Finalizada (peças no estoque)';
         case 'CANCELADA': return 'OP cancelada';
+        case 'DEVOLVIDA': return 'Pedido cancelado: peças voltaram ao estoque';
+        // Primeira etapa: a produção começou de fato
+        case 'ETAPA':
+            if (e.status_anterior === 'Pendente') return 'Produção iniciada (Em Corte)';
+            return e.status_anterior ? `${e.status_anterior} → ${e.status_novo}` : e.status_novo;
         default: return e.status_anterior ? `${e.status_anterior} → ${e.status_novo}` : e.status_novo;
     }
 }
@@ -69,7 +81,9 @@ export function LinhaDoTempoOP({ opId, onFechar }: { opId: number | null; onFech
                     {dados && (
                         <Text style={styles.subtitulo}>
                             {dados.op.nome} · {dados.op.cor} {dados.op.tamanho} · {dados.op.qtd} un
-                            {dados.op.origem === 'mercado_livre' ? ' · Mercado Livre' : ''}
+                            {dados.op.origem === 'mercado_livre'
+                                ? (dados.op.pedido_ml_id ? ` · venda ML (pedido ${dados.op.pedido_ml_id})` : ' · Mercado Livre')
+                                : ''}
                         </Text>
                     )}
 
@@ -87,7 +101,7 @@ export function LinhaDoTempoOP({ opId, onFechar }: { opId: number | null; onFech
                                         {i < dados.eventos.length - 1 && <View style={styles.linha} />}
                                     </View>
                                     <View style={styles.conteudo}>
-                                        <Text style={styles.acao}>{descreverEvento(e)}</Text>
+                                        <Text style={styles.acao}>{descreverEvento(e, dados.op)}</Text>
                                         <Text style={styles.quem}>
                                             {e.usuario} · {formatarDataHora(e.criado_em)}
                                         </Text>
