@@ -10,7 +10,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  View
+  View,
 } from 'react-native';
 import { Alert } from '@/utils/alerta';
 import { login } from '../../services/api';
@@ -18,6 +18,7 @@ import { login } from '../../services/api';
 export default function LoginScreen() {
   const [usuario, setUsuario] = useState('');
   const [senha, setSenha] = useState('');
+  const [mostrarSenha, setMostrarSenha] = useState(false);
   const [carregando, setCarregando] = useState(false);
 
   const fazerLogin = async () => {
@@ -70,9 +71,20 @@ export default function LoginScreen() {
             placeholderTextColor="#888"
             value={senha}
             onChangeText={setSenha}
-            secureTextEntry
+            secureTextEntry={!mostrarSenha}
+            autoCapitalize="none"
+            autoCorrect={false}
             editable={!carregando}
           />
+          {/* Mostrar/ocultar a senha (mesmo ícone da tela Funcionários) */}
+          <TouchableOpacity
+            onPress={() => setMostrarSenha((v) => !v)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+          >
+            <Feather name={mostrarSenha ? 'eye-off' : 'eye'} size={20} color="#888" />
+          </TouchableOpacity>
         </View>
 
         <TouchableOpacity 

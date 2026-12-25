@@ -1,12 +1,13 @@
-import { Feather, FontAwesome5 } from '@expo/vector-icons';
+import { Feather } from '@expo/vector-icons';
 import { Picker } from '@react-native-picker/picker';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Dimensions,
   FlatList,
   Modal,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -17,7 +18,9 @@ import {
 } from 'react-native';
 import { Alert } from '@/utils/alerta';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { apiFetch } from '../../services/api';
+import { apiFetch, getUsuarioLogado } from '../../services/api';
+import { temAcessoTotal } from '@/utils/papeis';
+import { IconeCategoria } from '@/components/icone-categoria';
 import { SinoNotificacoes } from '@/components/sino-notificacoes';
 import { compararModelos, compararTamanhos } from '@/utils/ordenacao';
 import { encerrarSessao, tratarSessaoExpirada } from '@/utils/sessao';
@@ -31,6 +34,7 @@ interface Categoria {
   id: number;
   nome: string;
   icone: string;
+  produtos_abaixo_ideal?: number; // produtos com alguma variação abaixo do estoque ideal
 }
 
 interface Produto {
@@ -105,6 +109,7 @@ export default function HomeScreen() {
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [produtosAgrupados, setProdutosAgrupados] = useState<ProdutoAgrupado[]>([]);
   const [carregando, setCarregando] = useState<boolean>(true);
+  const [atualizando, setAtualizando] = useState<boolean>(false); // puxar a tela para baixo
 
   // Controle de Filtros/Navegação
   const [termoBusca, setTermoBusca] = useState<string>('');
@@ -112,6 +117,12 @@ export default function HomeScreen() {
   const [nomeCategoriaSelecionada, setNomeCategoriaSelecionada] = useState<string>('');
   const [emBusca, setEmBusca] = useState<boolean>(false);
   const [skuExpandido, setSkuExpandido] = useState<string | null>(null);
+
+  // Movimentar o estoque (venda/devolução manual): só dono e administradores
+  const [podeMovimentar, setPodeMovimentar] = useState<boolean>(false);
+  useEffect(() => {
+    getUsuarioLogado().then((usuario) => setPodeMovimentar(temAcessoTotal(usuario?.papel)));
+  }, []);
 
   // --- ESTADOS DO MODAL DE MOVIMENTAÇÃO ---
   const [modalVisivel, setModalVisivel] = useState<boolean>(false);
@@ -157,13 +168,15 @@ export default function HomeScreen() {
   );
 
   // --- CARREGAMENTO INICIAL ---
-  const carregarCategorias = useCallback(async () => {
-    setCarregando(true);
+  // silencioso: só atualiza os alertas de estoque baixo, sem indicador de carregamento
+  const carregarCategorias = useCallback(async (silencioso = false) => {
+    if (!silencioso) setCarregando(true);
     const dados = await chamarApi(() => apiFetch('/categorias'), {
       mensagemErro: 'Não foi possível carregar as categorias',
+      silencioso,
     });
     if (dados) setCategorias(dados as Categoria[]);
-    setCarregando(false);
+    if (!silencioso) setCarregando(false);
   }, [chamarApi]);
 
   useFocusEffect(
@@ -173,9 +186,10 @@ export default function HomeScreen() {
   );
 
   // --- FILTROS DE PESQUISA E CATEGORIA ---
+  // silencioso: recarrega sem trocar a lista pelo indicador de carregamento (puxar para atualizar)
   const selecionarCategoria = useCallback(
-    async (categoriaId: number, nomeCategoria: string) => {
-      setCarregando(true);
+    async (categoriaId: number, nomeCategoria: string, silencioso = false) => {
+      if (!silencioso) setCarregando(true);
       setCategoriaSelecionada(categoriaId);
       setNomeCategoriaSelecionada(nomeCategoria);
       setTermoBusca('');
@@ -185,14 +199,14 @@ export default function HomeScreen() {
         mensagemErro: 'Não foi possível carregar os produtos',
       });
       if (dados) setProdutosAgrupados(agruparEOrdenarProdutos(dados as Produto[]));
-      setCarregando(false);
+      if (!silencioso) setCarregando(false);
     },
     [chamarApi]
   );
 
   const buscarProdutos = useCallback(
-    async (termo: string) => {
-      setCarregando(true);
+    async (termo: string, silencioso = false) => {
+      if (!silencioso) setCarregando(true);
       setEmBusca(true);
       setCategoriaSelecionada(null);
 
@@ -200,10 +214,29 @@ export default function HomeScreen() {
         mensagemErro: 'Erro ao buscar produtos',
       });
       if (dados) setProdutosAgrupados(agruparEOrdenarProdutos(dados as Produto[]));
-      setCarregando(false);
+      if (!silencioso) setCarregando(false);
     },
     [chamarApi]
   );
+
+  // Puxar a tela para baixo: recarrega o que está aberto (categoria, busca ou grade de categorias)
+  // e os alertas de estoque baixo das categorias, sem sair da tela
+  const atualizarTela = useCallback(async () => {
+    setAtualizando(true);
+    const aberta = listaAbertaRef.current;
+    try {
+      await Promise.all([
+        carregarCategorias(true),
+        aberta.categoriaSelecionada !== null
+          ? selecionarCategoria(aberta.categoriaSelecionada, aberta.nomeCategoriaSelecionada, true)
+          : aberta.emBusca && aberta.termoBusca.trim()
+            ? buscarProdutos(aberta.termoBusca.trim(), true)
+            : Promise.resolve(),
+      ]);
+    } finally {
+      setAtualizando(false);
+    }
+  }, [carregarCategorias, selecionarCategoria, buscarProdutos]);
 
   // Ao voltar para esta aba, recarrega a lista que estava aberta (categoria ou busca):
   // assim, quantidades e estoque ideal alterados em outras telas já aparecem atualizados.
@@ -228,7 +261,9 @@ export default function HomeScreen() {
     setNomeCategoriaSelecionada('');
     setEmBusca(false);
     setProdutosAgrupados([]);
-  }, []);
+    // Movimentações feitas dentro da categoria podem ter mudado os alertas
+    carregarCategorias(true);
+  }, [carregarCategorias]);
 
   // Atualiza o texto imediatamente (para o campo responder ao toque),
   // mas só dispara a chamada à API depois que o usuário parar de digitar.
@@ -251,32 +286,52 @@ export default function HomeScreen() {
   );
 
   // --- MODAL DE MOVIMENTAÇÃO DE ESTOQUE ---
-  const carregarCoresETamanhos = useCallback(
-    async (sku: string) => {
-      const resultado = await chamarApi(
-        () =>
-          Promise.all([
-            apiFetch(`/opcoes/cores?sku=${encodeURIComponent(sku)}`),
-            apiFetch(`/opcoes/tamanhos?sku=${encodeURIComponent(sku)}`),
-          ]),
-        { mensagemErro: 'Erro ao carregar variações', silencioso: true }
-      );
-
-      if (!resultado) return;
-      const [cores, tamanhos] = resultado as [string[], string[]];
-
-      setOpcoesCores(cores);
-      setCorSelecionada(cores[0] || '');
-
+  // Variações do catálogo (Produtos). uso=estoque: as habilitadas + as que já têm estoque
+  // (para vender/devolver o que sobrou de uma variação desativada). Tamanho depende da cor.
+  const carregarTamanhos = useCallback(
+    async (sku: string, cor: string) => {
+      const tamanhos = (await chamarApi(
+        () => apiFetch(`/opcoes/tamanhos?uso=estoque&sku=${encodeURIComponent(sku)}&cor=${encodeURIComponent(cor)}`),
+        { mensagemErro: 'Erro ao carregar tamanhos', silencioso: true }
+      )) as string[] | undefined;
+      if (!tamanhos) return;
       setOpcoesTamanhos(tamanhos);
       setTamanhoSelecionado(tamanhos[0] || '');
     },
     [chamarApi]
   );
 
+  const carregarCoresETamanhos = useCallback(
+    async (sku: string) => {
+      const cores = (await chamarApi(
+        () => apiFetch(`/opcoes/cores?uso=estoque&sku=${encodeURIComponent(sku)}`),
+        { mensagemErro: 'Erro ao carregar variações', silencioso: true }
+      )) as string[] | undefined;
+      if (!cores) return;
+
+      setOpcoesCores(cores);
+      setCorSelecionada(cores[0] || '');
+      if (cores[0]) {
+        await carregarTamanhos(sku, cores[0]);
+      } else {
+        setOpcoesTamanhos([]);
+        setTamanhoSelecionado('');
+      }
+    },
+    [chamarApi, carregarTamanhos]
+  );
+
+  const handleCorChange = useCallback(
+    (cor: string) => {
+      setCorSelecionada(cor);
+      carregarTamanhos(skuSelecionado, cor);
+    },
+    [carregarTamanhos, skuSelecionado]
+  );
+
   const carregarOpcoesModelos = useCallback(async () => {
     setCarregandoOpcoes(true);
-    const dados = await chamarApi(() => apiFetch('/opcoes/modelos'), {
+    const dados = await chamarApi(() => apiFetch('/opcoes/modelos?uso=estoque'), {
       mensagemErro: 'Erro ao carregar modelos',
       silencioso: true,
     });
@@ -451,11 +506,14 @@ export default function HomeScreen() {
             <View style={styles.containerVariacoes}>
               <View style={styles.headerTabela}>
                 <Text style={[styles.txtHeader, { flex: 2 }]}>Cor / Tamanho</Text>
-                <Text style={[styles.txtHeader, { flex: 1, textAlign: 'right' }]}>Qtd Saldo</Text>
+                <Text style={[styles.txtHeader, { flex: 1, textAlign: 'right' }]}>
+                  {idealDoProduto > 0 ? 'Saldo / Ideal' : 'Qtd Saldo'}
+                </Text>
               </View>
 
               {item.variacoes.map((v) => {
                 const estoqueBaixo = abaixoDoIdeal(v);
+                const ideal = v.estoque_ideal ?? IDEAL_PADRAO;
                 return (
                   <View key={v.id} style={styles.linhaVariacao}>
                     <View style={{ flex: 2 }}>
@@ -470,9 +528,17 @@ export default function HomeScreen() {
                       )}
                     </View>
                     <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                      <View style={[styles.etiqueta, estoqueBaixo ? styles.etiquetaBaixo : styles.etiquetaNormal]}>
+                      {/* Saldo / ideal (ex.: 2/3 und); ideal 0 = produto sem alerta, mostra só o saldo */}
+                      <View
+                        style={[styles.etiqueta, estoqueBaixo ? styles.etiquetaBaixo : styles.etiquetaNormal]}
+                        accessibilityLabel={
+                          ideal > 0 ? `${v.qtd} unidades de ${ideal} ideais${estoqueBaixo ? ', abaixo do ideal' : ''}` : `${v.qtd} unidades`
+                        }
+                      >
                         <Text style={[styles.txtEtiqueta, estoqueBaixo ? styles.txtBaixo : styles.txtNormal]}>
-                          {v.qtd} und {estoqueBaixo && <Feather name="alert-circle" size={11} color="#c62828" />}
+                          {v.qtd}
+                          {ideal > 0 && <Text style={styles.txtIdealEtiqueta}>/{ideal}</Text>} und{' '}
+                          {estoqueBaixo && <Feather name="alert-circle" size={11} color="#c62828" />}
                         </Text>
                       </View>
                     </View>
@@ -513,16 +579,18 @@ export default function HomeScreen() {
           <Text style={styles.headerSubtitle}>{subtitulo}</Text>
         </View>
         <View style={[styles.headerLado, styles.headerLadoDireito]}>
-          {/* Só aparece para o dono */}
+          {/* Só aparece para o dono e os administradores */}
           <SinoNotificacoes />
-          <TouchableOpacity
-            style={styles.btnAdicionarHeader}
-            onPress={abrirModalMovimentacao}
-            accessibilityRole="button"
-            accessibilityLabel="Registrar movimentação de estoque"
-          >
-            <Feather name="plus" size={24} color="#b1853a" />
-          </TouchableOpacity>
+          {podeMovimentar && (
+            <TouchableOpacity
+              style={styles.btnAdicionarHeader}
+              onPress={abrirModalMovimentacao}
+              accessibilityRole="button"
+              accessibilityLabel="Registrar movimentação de estoque"
+            >
+              <Feather name="plus" size={24} color="#b1853a" />
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -561,27 +629,46 @@ export default function HomeScreen() {
             keyExtractor={(item) => item.skuBase}
             renderItem={renderItemAgrupado}
             contentContainerStyle={styles.lista}
+            refreshing={atualizando}
+            onRefresh={atualizarTela}
             ListEmptyComponent={<Text style={styles.txtVazio}>Nenhum produto encontrado nesta categoria.</Text>}
           />
         </View>
       ) : (
-        <ScrollView style={{ flex: 1 }}>
+        <ScrollView
+          style={{ flex: 1 }}
+          refreshControl={<RefreshControl refreshing={atualizando} onRefresh={atualizarTela} colors={['#b1853a']} tintColor="#b1853a" />}
+        >
           <View style={styles.gridContainer}>
-            {categorias.map((cat) => (
+            {categorias.map((cat) => {
+              const abaixo = cat.produtos_abaixo_ideal ?? 0;
+              return (
               <TouchableOpacity
                 key={cat.id}
-                style={styles.categoryCard}
+                style={[styles.categoryCard, abaixo > 0 && styles.categoryCardAlerta]}
                 onPress={() => selecionarCategoria(cat.id, cat.nome)}
                 activeOpacity={0.7}
                 accessibilityRole="button"
-                accessibilityLabel={`Categoria ${cat.nome}`}
+                accessibilityLabel={
+                  abaixo > 0
+                    ? `Categoria ${cat.nome}: ${abaixo} produto(s) com estoque abaixo do ideal`
+                    : `Categoria ${cat.nome}`
+                }
               >
+                {/* Alerta: algum produto desta categoria está abaixo do estoque ideal */}
+                {abaixo > 0 && (
+                  <View style={styles.seloAlertaCategoria}>
+                    <Feather name="alert-triangle" size={10} color="#FFF" />
+                    <Text style={styles.txtSeloAlertaCategoria}>{abaixo}</Text>
+                  </View>
+                )}
                 <View style={styles.iconCircle}>
-                  <FontAwesome5 name={(cat.icone as any) || 'boxes'} size={24} color="#b1853a" />
+                  <IconeCategoria icone={cat.icone} tamanho={30} />
                 </View>
                 <Text style={styles.categoryNome}>{cat.nome}</Text>
               </TouchableOpacity>
-            ))}
+              );
+            })}
           </View>
         </ScrollView>
       )}
@@ -625,7 +712,7 @@ export default function HomeScreen() {
                   <Text style={styles.labelForm}>Cor</Text>
                 </View>
                 <View style={styles.pickerWrapper}>
-                  <Picker selectedValue={corSelecionada} onValueChange={(itemValue: string) => setCorSelecionada(itemValue)}>
+                  <Picker selectedValue={corSelecionada} onValueChange={(itemValue: string) => handleCorChange(itemValue)}>
                     {opcoesCores.map((c) => (
                       <Picker.Item key={c} label={c} value={c} />
                     ))}
@@ -746,6 +833,20 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 2,
   },
+  categoryCardAlerta: { borderColor: '#F3C7C7' },
+  seloAlertaCategoria: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#c62828',
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  txtSeloAlertaCategoria: { color: '#FFF', fontSize: 10, fontWeight: 'bold' },
   iconCircle: {
     width: 48,
     height: 48,
@@ -813,6 +914,7 @@ const styles = StyleSheet.create({
   etiquetaNormal: { backgroundColor: '#e8f5e9' },
   etiquetaBaixo: { backgroundColor: '#ffebee' },
   txtEtiqueta: { fontSize: 11, fontWeight: 'bold' },
+  txtIdealEtiqueta: { fontWeight: '500', opacity: 0.6 },
   txtNormal: { color: '#2e7d32' },
   txtBaixo: { color: '#c62828' },
   txtVazio: { textAlign: 'center', color: '#999', marginTop: 40 },
@@ -826,6 +928,6 @@ const styles = StyleSheet.create({
   labelForm: { fontSize: 14, fontWeight: '600', color: '#555' },
   pickerWrapper: { backgroundColor: '#f5f5f5', borderRadius: 8, borderWidth: 1, borderColor: '#e0e0e0', overflow: 'hidden' },
   inputQtd: { backgroundColor: '#f5f5f5', borderRadius: 8, borderWidth: 1, borderColor: '#e0e0e0', padding: 12, fontSize: 16, color: '#333', marginTop: 4 },
-  btnSalvarEntrada: { backgroundColor: '#b1853a', borderRadius: 8, padding: 15, alignItems: 'center', marginTop: 24, marginBottom: 10 },
+  btnSalvarEntrada: { backgroundColor: '#121212', borderRadius: 8, padding: 15, alignItems: 'center', marginTop: 24, marginBottom: 10 },
   txtBtnSalvar: { color: '#ffffff', fontSize: 16, fontWeight: 'bold' },
 });

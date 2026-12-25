@@ -21,10 +21,15 @@ interface Lote {
     origem?: 'app' | 'mercado_livre';
     pedidoML?: string | null;
     entregueAoPedido?: boolean;
+    situacao?: 'finalizada' | 'cancelada';
+    motivoCancelamento?: string | null;
+    etapaAoCancelar?: string | null;
+    canceladaPor?: string | null;
 }
 
 type TipoPeca = 'todos' | 'normais' | 'personalizados';
 type Periodo = 'todos' | 'semana' | 'mes' | 'ano';
+type Aba = 'finalizadas' | 'canceladas';
 
 
 export default function HistoricoScreen() {
@@ -40,6 +45,7 @@ export default function HistoricoScreen() {
     const [filtroTipo, setFiltroTipo] = useState<TipoPeca>('todos');
     const [filtroPeriodo, setFiltroPeriodo] = useState<Periodo>('semana');
     const [filtroModelo, setFiltroModelo] = useState<string>('todos');
+    const [aba, setAba] = useState<Aba>('finalizadas');
 
     // OP cuja linha do tempo está aberta
     const [opHistorico, setOpHistorico] = useState<number | null>(null);
@@ -75,6 +81,10 @@ export default function HistoricoScreen() {
 
         if (filtroModelo !== 'todos' && lote.codigoOP !== filtroModelo) return false;
 
+        const cancelada = lote.situacao === 'cancelada';
+        if (aba === 'finalizadas' && cancelada) return false;
+        if (aba === 'canceladas' && !cancelada) return false;
+
         if (filtroPeriodo !== 'todos') {
             const dataLote = new Date(lote.dataOriginal);
             const hoje = new Date();
@@ -90,7 +100,9 @@ export default function HistoricoScreen() {
 
     const renderLote = ({ item }: { item: Lote }) => {
         const vendaML = item.origem === 'mercado_livre';
-        const borderColor = vendaML ? '#F2D600' : item.personalizada ? '#9c27b0' : '#121212';
+        const cancelada = item.situacao === 'cancelada';
+        const borderColor = cancelada ? '#C0392B' : vendaML ? '#F2D600' : item.personalizada ? '#9c27b0' : '#121212';
+        if (cancelada) return renderCancelada(item, vendaML, borderColor);
         return (
             <TouchableOpacity style={[styles.card, { borderLeftColor: borderColor }]} onPress={() => setOpHistorico(Number(item.id))}>
                 <View style={styles.cardHeader}>
@@ -135,6 +147,45 @@ export default function HistoricoScreen() {
         );
     };
 
+    // OP cancelada: não produziu nada; mostra em que etapa parou, quem cancelou e o motivo
+    const renderCancelada = (item: Lote, vendaML: boolean, borderColor: string) => (
+        <TouchableOpacity style={[styles.card, styles.cardCancelada, { borderLeftColor: borderColor }]} onPress={() => setOpHistorico(Number(item.id))}>
+            <View style={styles.cardHeader}>
+                <View style={styles.codigoContainer}>
+                    <Text style={styles.codigoText}>{item.codigoOP}</Text>
+                    <View style={[styles.badgePersonalizado, { backgroundColor: '#FADBD8' }]}>
+                        <Text style={[styles.badgeText, { color: '#922B21' }]}>Cancelada</Text>
+                    </View>
+                    {vendaML && (
+                        <View style={[styles.badgePersonalizado, { backgroundColor: '#FFE600' }]}>
+                            <Text style={[styles.badgeText, { color: '#2D3277' }]}>Venda ML</Text>
+                        </View>
+                    )}
+                </View>
+                <Text style={styles.dataText}>{item.dataFinalizacao}</Text>
+            </View>
+            <Text style={styles.modeloText}>{item.modelo}</Text>
+            <Text style={styles.finalizadaPorText}>
+                {item.cor} {item.tamanho}
+                {item.etapaAoCancelar ? ` · parou em: ${item.etapaAoCancelar}` : ''}
+                {vendaML && item.pedidoML ? ` · pedido ${item.pedidoML}` : ''}
+            </Text>
+            <Text style={styles.finalizadaPorText}>
+                {item.canceladaPor ? `Cancelada por ${item.canceladaPor}` : 'Cancelada'} · toque para ver o histórico
+            </Text>
+            <View style={styles.containerMotivo}>
+                <Ionicons name="alert-circle-outline" size={16} color="#922B21" />
+                <Text style={styles.txtMotivo}>
+                    {item.motivoCancelamento ? item.motivoCancelamento : 'Sem motivo informado'}
+                </Text>
+            </View>
+            <View style={styles.footerRow}>
+                <Text style={styles.labelTotal}>Quantidade prevista:</Text>
+                <Text style={[styles.qtdText, { color: '#999', textDecorationLine: 'line-through' }]}>{item.quantidadeTotal} unds</Text>
+            </View>
+        </TouchableOpacity>
+    );
+
     return (
         <View style={styles.container}>
             <View style={styles.headerTop}>
@@ -164,6 +215,17 @@ export default function HistoricoScreen() {
             </View>
 
             <Text style={styles.titulo}>Histórico de OPs</Text>
+
+            {/* Abas (mesmo visual da tela Vendas): os filtros abaixo valem para a aba aberta */}
+            <View style={styles.abas}>
+                {(['finalizadas', 'canceladas'] as Aba[]).map((a) => (
+                    <TouchableOpacity key={a} style={[styles.aba, aba === a && styles.abaAtiva]} onPress={() => setAba(a)}>
+                        <Text style={[styles.txtAba, aba === a && styles.txtAbaAtiva]}>
+                            {a === 'finalizadas' ? 'Finalizadas' : 'Canceladas'}
+                        </Text>
+                    </TouchableOpacity>
+                ))}
+            </View>
 
             {mostrarFiltros && (
                 <View style={styles.painelFiltros}>
@@ -260,7 +322,11 @@ export default function HistoricoScreen() {
                     refreshing={loading}
                     onRefresh={buscarHistorico}
                     ListEmptyComponent={
-                        <Text style={styles.emptyText}>Nenhuma produção corresponde aos filtros aplicados.</Text>
+                        <Text style={styles.emptyText}>
+                            {aba === 'canceladas'
+                                ? 'Nenhuma OP cancelada no período e filtros escolhidos.'
+                                : 'Nenhuma produção corresponde aos filtros aplicados.'}
+                        </Text>
                     }
                 />
             )}
@@ -310,6 +376,15 @@ const styles = StyleSheet.create({
     detalhePersonalizacao: { fontSize: 13, color: '#7b1fa2', fontStyle: 'italic', flex: 1 },
 
     listContainer: { paddingBottom: 24 },
+    // Abas (iguais às da tela Vendas)
+    abas: { flexDirection: 'row', backgroundColor: '#E9E9EE', borderRadius: 10, padding: 3, marginBottom: 12 },
+    aba: { flex: 1, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 9, borderRadius: 8 },
+    abaAtiva: { backgroundColor: '#FFF', elevation: 1, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
+    txtAba: { fontSize: 14, fontWeight: '600', color: '#666' },
+    txtAbaAtiva: { color: '#121212' },
+    cardCancelada: { backgroundColor: '#FDF6F5' },
+    containerMotivo: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 8, backgroundColor: '#FADBD8', padding: 6, borderRadius: 6 },
+    txtMotivo: { fontSize: 13, color: '#922B21', fontStyle: 'italic', flex: 1 },
     card: { backgroundColor: '#FFF', borderRadius: 12, padding: 16, marginBottom: 12, borderLeftWidth: 5, elevation: 1 },
     cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
     codigoContainer: { flexDirection: 'row', alignItems: 'center', gap: 8 },

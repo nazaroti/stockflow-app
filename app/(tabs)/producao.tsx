@@ -15,7 +15,8 @@ import {
 import { Alert } from '@/utils/alerta';
 
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { apiFetch } from '../../services/api';
+import { apiFetch, getUsuarioLogado } from '../../services/api';
+import { temAcessoTotal } from '@/utils/papeis';
 import { LinhaDoTempoOP } from '@/components/producao/linha-do-tempo-op';
 import { compararModelos, compararTamanhos } from '@/utils/ordenacao';
 import { tratarSessaoExpirada } from '@/utils/sessao';
@@ -36,6 +37,7 @@ interface Producao {
     personalizada: boolean;
     descricao_personalizacao: string | null;
     data_criacao?: string;
+    data_atualizacao?: string; // na OP finalizada, é quando ela foi finalizada
     status?: string;
     origem?: 'app' | 'mercado_livre';
     criado_por_nome?: string | null;
@@ -78,6 +80,14 @@ export default function ProducaoScreen() {
     const [modalTamanhoVisivel, setModalTamanhoVisivel] = useState(false);
 
     const [carregando, setCarregando] = useState(false);
+    const [atualizando, setAtualizando] = useState(false); // puxar a lista para baixo
+    // Criar OP: só dono e administradores (o funcionário inicia e avança as etapas).
+    // null enquanto lê o usuário, para o formulário não piscar na tela do funcionário.
+    const [podeCriarOP, setPodeCriarOP] = useState<boolean | null>(null);
+
+    useEffect(() => {
+        getUsuarioLogado().then((u) => setPodeCriarOP(temAcessoTotal(u?.papel)));
+    }, []);
 
     // Linha do tempo (todos) e cancelamento (conforme pode_cancelar de cada OP)
     const [opHistorico, setOpHistorico] = useState<number | null>(null);
@@ -92,6 +102,16 @@ export default function ProducaoScreen() {
             carregarProducoes();
         }, [])
     );
+
+    // Puxar a lista para baixo: recarrega as OPs e os modelos sem sair da tela
+    const atualizarTela = async () => {
+        setAtualizando(true);
+        try {
+            await Promise.all([carregarModelos(), carregarProducoes()]);
+        } finally {
+            setAtualizando(false);
+        }
+    };
 
     // Atualiza as variações disponíveis assim que o modelo é selecionado
     useEffect(() => {
@@ -130,24 +150,19 @@ export default function ProducaoScreen() {
                 return idB - idA;
             });
 
-            const AGORA = new Date().getTime();
-            const SETE_DIAS_EM_MS = 7 * 24 * 60 * 60 * 1000;
-            const limiteTempo = AGORA - SETE_DIAS_EM_MS;
-
             // Vendas do ML primeiro (peças já vendidas, cliente esperando); dentro de cada grupo, mais novas primeiro
             const ativas = dadosOrdenados
                 .filter(op => op.status !== 'Peça Finalizada')
                 .sort((a, b) => Number(ehVendaML(b)) - Number(ehVendaML(a)));
 
-            const finalizadas = dadosOrdenados.filter(op => {
-                if (op.status !== 'Peça Finalizada') return false;
-                const dataLote = op.data_criacao ? new Date(op.data_criacao).getTime() : 0;
-                return dataLote > limiteTempo;
-            });
+            // O servidor só manda os lotes finalizados nos últimos 7 dias; mais recentes primeiro
+            const finalizadas = dadosOrdenados
+                .filter(op => op.status === 'Peça Finalizada')
+                .sort((a, b) => new Date(b.data_atualizacao ?? 0).getTime() - new Date(a.data_atualizacao ?? 0).getTime());
 
             setSecoesProducoes([
                 { title: 'Ordens de Produção Ativas', data: ativas },
-                { title: 'Lotes Finalizados', data: finalizadas }
+                { title: 'Lotes Finalizados (últimos 7 dias)', data: finalizadas }
             ]);
         } catch (error) {
             if (await tratarSessaoExpirada(error)) return;
@@ -155,15 +170,28 @@ export default function ProducaoScreen() {
         }
     };
 
+    // Só as variações habilitadas no catálogo (Produtos); o tamanho depende da cor escolhida
     const carregarCoresETamanhos = async (sku: string) => {
         setCarregando(true);
         try {
-            const [dadosCores, dadosTamanhos]: [string[], string[]] = await Promise.all([
-                apiFetch(`/opcoes/cores?sku=${encodeURIComponent(sku)}`),
-                apiFetch(`/opcoes/tamanhos?sku=${encodeURIComponent(sku)}`)
-            ]);
-
+            const dadosCores: string[] = await apiFetch(`/opcoes/cores?sku=${encodeURIComponent(sku)}`);
             setCores(dadosCores);
+            setTamanhos([]);
+        } catch (error) {
+            if (await tratarSessaoExpirada(error)) return;
+            console.error("Erro ao carregar cores", error);
+        } finally {
+            setCarregando(false);
+        }
+    };
+
+    const carregarTamanhos = async (sku: string, cor: string) => {
+        setTamanhoSelecionado('');
+        setCarregando(true);
+        try {
+            const dadosTamanhos: string[] = await apiFetch(
+                `/opcoes/tamanhos?sku=${encodeURIComponent(sku)}&cor=${encodeURIComponent(cor)}`
+            );
             setTamanhos([...dadosTamanhos].sort(compararTamanhos));
         } catch (error) {
             if (await tratarSessaoExpirada(error)) return;
@@ -240,8 +268,17 @@ export default function ProducaoScreen() {
         setOpCancelar(item);
     };
 
+    // OP já iniciada (saiu de Pendente): o motivo é obrigatório (o servidor também confere)
+    const MOTIVO_MINIMO = 5;
+    const motivoObrigatorio = !!opCancelar && opCancelar.status !== 'Pendente';
+    const motivoFaltando = motivoObrigatorio && motivoCancelamento.trim().length < MOTIVO_MINIMO;
+
     const confirmarCancelamento = async () => {
         if (!opCancelar?.id || cancelando) return;
+        if (motivoFaltando) {
+            Alert.alert("Motivo obrigatório", `Esta OP já foi iniciada (${opCancelar.status}). Informe o motivo do cancelamento (mínimo ${MOTIVO_MINIMO} caracteres).`);
+            return;
+        }
         setCancelando(true);
         try {
             await apiFetch(`/producoes/${opCancelar.id}/cancelar`, {
@@ -249,7 +286,7 @@ export default function ProducaoScreen() {
                 body: JSON.stringify({ motivo: motivoCancelamento.trim() || null })
             });
             setOpCancelar(null);
-            Alert.alert("OP cancelada", "A ordem de produção foi cancelada e ficou registrada no histórico.");
+            Alert.alert("OP cancelada", "A ordem de produção foi cancelada e ficou registrada no Histórico de OPs.");
             carregarProducoes();
         } catch (error: any) {
             if (await tratarSessaoExpirada(error)) return;
@@ -387,8 +424,8 @@ export default function ProducaoScreen() {
                             </TouchableOpacity>
                         )}
 
-                        {/* Cancelar OP: o servidor diz se este usuário pode (dono: qualquer uma;
-                            funcionário: só as criadas por funcionários, não as do ML nem do dono) */}
+                        {/* Cancelar OP: o servidor diz se este usuário pode (dono e administradores: as criadas no app; OP do ML: só o dono;
+                            funcionário: só as Pendentes criadas por funcionários, não as do ML nem as de dono/administrador) */}
                         {item.pode_cancelar && item.id !== undefined && status !== 'Peça Finalizada' && (
                             <TouchableOpacity
                                 style={[styles.btnDeletar, { marginLeft: 8 }]}
@@ -424,7 +461,13 @@ export default function ProducaoScreen() {
                 renderItem={renderItemProducao}
                 stickySectionHeadersEnabled={false}
                 contentContainerStyle={{ paddingBottom: 20 }}
-                ListHeaderComponent={(
+                refreshing={atualizando}
+                onRefresh={atualizarTela}
+                ListHeaderComponent={podeCriarOP === null ? undefined : !podeCriarOP ? (
+                    <View style={styles.containerHeader}>
+                        <Text style={styles.titulo}>Ordens de Produção</Text>
+                    </View>
+                ) : (
                     <View style={styles.containerHeader}>
                         <Text style={styles.titulo}>Nova Ordem de Produção</Text>
 
@@ -454,6 +497,7 @@ export default function ProducaoScreen() {
                                     style={[styles.seletorBotao, { flex: 1 }]}
                                     onPress={() => {
                                         if (!modeloSelecionado) return Alert.alert("Aviso", "Selecione um modelo primeiro.");
+                                        if (!corSelecionada) return Alert.alert("Aviso", "Selecione a cor primeiro: os tamanhos dependem da cor.");
                                         setModalTamanhoVisivel(true);
                                     }}
                                 >
@@ -525,11 +569,16 @@ export default function ProducaoScreen() {
                             {opCancelar?.nome} · {opCancelar?.cor} {opCancelar?.tamanho} · {opCancelar?.qtd} un
                         </Text>
                         <Text style={styles.txtCancelamento}>
-                            A OP sai da lista, mas fica registrada no histórico com seu nome e o motivo.
+                            A OP sai da lista, mas fica registrada no Histórico de OPs com seu nome e o motivo.
                         </Text>
+                        {motivoObrigatorio && (
+                            <Text style={[styles.txtCancelamento, { color: '#C0392B', fontWeight: 'bold' }]}>
+                                Esta OP já foi iniciada ({opCancelar?.status}): o motivo é obrigatório.
+                            </Text>
+                        )}
                         <TextInput
                             style={styles.inputDescricao}
-                            placeholder="Motivo (opcional)"
+                            placeholder={motivoObrigatorio ? "Motivo (obrigatório)" : "Motivo (opcional)"}
                             multiline
                             numberOfLines={3}
                             maxLength={500}
@@ -537,7 +586,7 @@ export default function ProducaoScreen() {
                             onChangeText={setMotivoCancelamento}
                         />
                         <TouchableOpacity
-                            style={[styles.botaoSalvar, { backgroundColor: '#C0392B', marginTop: 0 }, cancelando && { opacity: 0.6 }]}
+                            style={[styles.botaoSalvar, { backgroundColor: '#C0392B', marginTop: 0 }, (cancelando || motivoFaltando) && { opacity: 0.5 }]}
                             onPress={confirmarCancelamento}
                             disabled={cancelando}
                         >
@@ -594,6 +643,7 @@ export default function ProducaoScreen() {
                                         onPress={() => {
                                             setCorSelecionada(item);
                                             setModalCorVisivel(false);
+                                            if (modeloSelecionado) carregarTamanhos(modeloSelecionado.sku, item);
                                         }}
                                     >
                                         <Text style={styles.modalItemTexto}>{item}</Text>

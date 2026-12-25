@@ -6,8 +6,10 @@ import { apiFetch, getUsuarioLogado } from '../services/api';
 import { tratarSessaoExpirada } from '@/utils/sessao';
 import { HistoricoVendas } from '@/components/vendas/historico-vendas';
 import { PendenciasML } from '@/components/vendas/pendencias-ml';
+import { DevolucoesML } from '@/components/vendas/devolucoes-ml';
+import { temAcessoTotal } from '@/utils/papeis';
 
-type Aba = 'historico' | 'pendencias';
+type Aba = 'historico' | 'pendencias' | 'devolucoes';
 
 // Resumo devolvido por POST /api/ml/sincronizar
 interface ResumoSync {
@@ -36,15 +38,18 @@ function descreverSync(estado: EstadoSync): string {
 }
 
 /**
- * Vendas (só o dono): histórico de vendas do balcão e do Mercado Livre,
- * e as vendas do ML que não baixaram o estoque (pendências).
- * Abre direto nas pendências com /vendas?aba=pendencias (usado pelo sino).
+ * Vendas (só dono e administradores): histórico de vendas do balcão e do Mercado Livre,
+ * as vendas do ML que não baixaram o estoque (pendências) e as devoluções do ML
+ * (conferidas e confirmadas aqui quando a peça chega).
+ * Abre direto numa aba com /vendas?aba=pendencias ou ?aba=devolucoes (usado pelo sino).
  */
 export default function VendasScreen() {
     const { aba: abaInicial } = useLocalSearchParams<{ aba?: string }>();
-    const [aba, setAba] = useState<Aba>(abaInicial === 'pendencias' ? 'pendencias' : 'historico');
+    const lerAba = (valor?: string): Aba => (valor === 'pendencias' || valor === 'devolucoes' ? valor : 'historico');
+    const [aba, setAba] = useState<Aba>(lerAba(abaInicial));
     const [ehDono, setEhDono] = useState<boolean | null>(null);
     const [pendentes, setPendentes] = useState<number | null>(null);
+    const [aguardando, setAguardando] = useState<number | null>(null);
     const [mostrarFiltros, setMostrarFiltros] = useState(false);
     const [estadoSync, setEstadoSync] = useState<EstadoSync>({ tipo: 'nunca' });
     const [sincronizando, setSincronizando] = useState(false);
@@ -77,12 +82,23 @@ export default function VendasScreen() {
     }, []);
 
     useEffect(() => {
-        getUsuarioLogado().then((usuario) => setEhDono(usuario?.papel === 'dono'));
+        getUsuarioLogado().then((usuario) => setEhDono(temAcessoTotal(usuario?.papel)));
     }, []);
 
-    // Se a tela já estiver aberta e o sino for tocado de novo, troca para pendências
+    // Selos das abas logo ao abrir (cada aba atualiza o seu ao carregar)
     useEffect(() => {
-        if (abaInicial === 'pendencias') setAba('pendencias');
+        if (!ehDono) return;
+        apiFetch('/ml/status')
+            .then((st) => {
+                setPendentes((p) => p ?? st?.pedidosPendentesVinculo ?? 0);
+                setAguardando((a) => a ?? st?.devolucoesAguardando ?? 0);
+            })
+            .catch(() => {});
+    }, [ehDono]);
+
+    // Se a tela já estiver aberta e o sino for tocado de novo, troca para a aba pedida
+    useEffect(() => {
+        if (abaInicial === 'pendencias' || abaInicial === 'devolucoes') setAba(abaInicial);
     }, [abaInicial]);
 
     return (
@@ -110,7 +126,7 @@ export default function VendasScreen() {
             ) : !ehDono ? (
                 <View style={styles.centerContainer}>
                     <Ionicons name="lock-closed-outline" size={40} color="#999" />
-                    <Text style={styles.emptyText}>As vendas são visíveis apenas para o dono.</Text>
+                    <Text style={styles.emptyText}>As vendas são visíveis apenas para o dono e os administradores.</Text>
                 </View>
             ) : (
                 <>
@@ -125,10 +141,21 @@ export default function VendasScreen() {
                             style={[styles.aba, aba === 'pendencias' && styles.abaAtiva]}
                             onPress={() => setAba('pendencias')}
                         >
-                            <Text style={[styles.txtAba, aba === 'pendencias' && styles.txtAbaAtiva]}>Pendências ML</Text>
+                            <Text style={[styles.txtAba, aba === 'pendencias' && styles.txtAbaAtiva]}>Pendências</Text>
                             {!!pendentes && (
                                 <View style={styles.badge}>
                                     <Text style={styles.badgeTexto}>{pendentes > 9 ? '9+' : pendentes}</Text>
+                                </View>
+                            )}
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            style={[styles.aba, aba === 'devolucoes' && styles.abaAtiva]}
+                            onPress={() => setAba('devolucoes')}
+                        >
+                            <Text style={[styles.txtAba, aba === 'devolucoes' && styles.txtAbaAtiva]}>Devoluções</Text>
+                            {!!aguardando && (
+                                <View style={styles.badge}>
+                                    <Text style={styles.badgeTexto}>{aguardando > 9 ? '9+' : aguardando}</Text>
                                 </View>
                             )}
                         </TouchableOpacity>
@@ -159,9 +186,9 @@ export default function VendasScreen() {
                     </TouchableOpacity>
 
                     {/* setPendentes e sincronizarML são estáveis: não provocam recarga em cada renderização */}
-                    {aba === 'historico'
-                        ? <HistoricoVendas mostrarFiltros={mostrarFiltros} onSincronizar={sincronizarML} versaoSync={versaoSync} />
-                        : <PendenciasML onContagem={setPendentes} onSincronizar={sincronizarML} versaoSync={versaoSync} />}
+                    {aba === 'historico' && <HistoricoVendas mostrarFiltros={mostrarFiltros} onSincronizar={sincronizarML} versaoSync={versaoSync} />}
+                    {aba === 'pendencias' && <PendenciasML onContagem={setPendentes} onSincronizar={sincronizarML} versaoSync={versaoSync} />}
+                    {aba === 'devolucoes' && <DevolucoesML onContagem={setAguardando} onSincronizar={sincronizarML} versaoSync={versaoSync} />}
                 </>
             )}
         </View>

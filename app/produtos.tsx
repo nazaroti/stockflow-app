@@ -15,24 +15,21 @@ import { apiFetch, getUsuarioLogado } from '@/services/api';
 import { Alert } from '@/utils/alerta';
 import { compararModelos } from '@/utils/ordenacao';
 import { tratarSessaoExpirada } from '@/utils/sessao';
+import { CatalogoProdutos } from '@/components/produtos/catalogo-produtos';
+import { NovoProduto } from '@/components/produtos/novo-produto';
+import { Categoria, Grade, ModeloCatalogo } from '@/components/produtos/tipos';
+import { temAcessoTotal } from '@/utils/papeis';
 
 /**
- * Produtos: lista dos modelos para edição.
- * Por enquanto edita o ESTOQUE IDEAL (por variação cor/tamanho): no Estoque, a variação
- * com quantidade abaixo do ideal fica vermelha ("ESTOQUE BAIXO"). Ideal 0 = sem alerta.
- * Todos veem a lista; só o dono edita.
+ * Produtos, em abas (Catálogo e Novo só para o dono):
+ *  - Estoque ideal: ideal por variação (cor/tamanho) dos produtos ativos; abaixo dele a
+ *    variação fica vermelha no Estoque ("ESTOQUE BAIXO"). Ideal 0 = sem alerta.
+ *  - Catálogo: produtos ativos e desativados; editar nome, categoria e variações; desativar.
+ *  - Novo: cadastrar produto escolhendo as variações (cor x tamanho) que ele terá.
  */
 
-interface Modelo {
-    sku: string;
-    nome: string;
-    estoque_ideal: number;
-    categoria: string | null;
-    grade: string | null;
-    variacoes: number;
-    total_pecas: number;
-    abaixo_ideal: number;
-}
+type Modelo = ModeloCatalogo;
+type Aba = 'ideal' | 'catalogo' | 'novo';
 
 const IDEAL_MAXIMO = 9999;
 
@@ -42,6 +39,10 @@ export default function ProdutosScreen() {
     const [error, setError] = useState<string | null>(null);
     const [busca, setBusca] = useState('');
     const [ehDono, setEhDono] = useState(false);
+    const [aba, setAba] = useState<Aba>('ideal');
+    const [categorias, setCategorias] = useState<Categoria[]>([]);
+    const [grades, setGrades] = useState<Grade[]>([]);
+    const [cores, setCores] = useState<string[]>([]);
 
     // Edição
     const [emEdicao, setEmEdicao] = useState<Modelo | null>(null);
@@ -52,8 +53,19 @@ export default function ProdutosScreen() {
         try {
             setLoading(true);
             setError(null);
-            const dados: Modelo[] = await apiFetch('/modelos');
+            const eu = await getUsuarioLogado();
+            const dono = temAcessoTotal(eu?.papel);
+            setEhDono(dono);
+            const [dados, cats, grds, crs]: [Modelo[], Categoria[], Grade[], string[]] = await Promise.all([
+                apiFetch('/modelos'),
+                dono ? apiFetch('/categorias') : Promise.resolve([]),
+                dono ? apiFetch('/grades') : Promise.resolve([]),
+                dono ? apiFetch('/opcoes/cores') : Promise.resolve([]),
+            ]);
             setModelos([...dados].sort(compararModelos));
+            setCategorias(cats ?? []);
+            setGrades(grds ?? []);
+            setCores(crs ?? []);
         } catch (err: any) {
             if (await tratarSessaoExpirada(err)) return;
             setError(err?.message || 'Erro de conexão.');
@@ -64,7 +76,6 @@ export default function ProdutosScreen() {
 
     useFocusEffect(
         useCallback(() => {
-            getUsuarioLogado().then((u) => setEhDono(u?.papel === 'dono'));
             carregar();
         }, [carregar])
     );
@@ -74,6 +85,16 @@ export default function ProdutosScreen() {
         if (!termo) return modelos;
         return modelos.filter((m) => m.sku.toUpperCase().includes(termo) || m.nome.toUpperCase().includes(termo));
     }, [modelos, busca]);
+    // Estoque ideal: só os produtos ativos (os desativados ficam na aba Catálogo)
+    const filtradosIdeal = useMemo(() => filtrados.filter((m) => m.ativo), [filtrados]);
+
+    const SUBTITULOS: Record<Aba, string> = {
+        ideal: ehDono
+            ? 'Toque em um produto para editar o estoque ideal.'
+            : 'Toque em um produto para ver os detalhes. Apenas o dono ou um administrador pode editar.',
+        catalogo: 'Toque em um produto para editar as variações ou desativá-lo.',
+        novo: 'Cadastre o produto e marque as cores e tamanhos que ele terá.',
+    };
 
     const abrirEdicao = (m: Modelo) => {
         setIdealTexto(String(m.estoque_ideal));
@@ -129,9 +150,7 @@ export default function ProdutosScreen() {
                         )}
                     </View>
                     <Text style={styles.nome}>{item.nome}</Text>
-                    <Text style={styles.detalhe}>
-                        {[item.categoria, item.grade && `Grade ${item.grade}`].filter(Boolean).join(' · ')}
-                    </Text>
+                    {!!item.categoria && <Text style={styles.detalhe}>{item.categoria}</Text>}
                     <Text style={styles.detalhe}>
                         {item.variacoes} variações no estoque · {item.total_pecas} peças
                     </Text>
@@ -156,12 +175,22 @@ export default function ProdutosScreen() {
             </View>
 
             <Text style={styles.titulo}>Produtos</Text>
-            <Text style={styles.subtitulo}>
-                {ehDono
-                    ? 'Toque em um produto para editar o estoque ideal.'
-                    : 'Toque em um produto para ver os detalhes. Apenas o dono pode editar.'}
-            </Text>
+            <Text style={styles.subtitulo}>{SUBTITULOS[aba]}</Text>
 
+            {/* Abas (mesmo visual de Vendas, Histórico de OPs e Funcionários): Catálogo e Novo só para o dono */}
+            {ehDono && (
+                <View style={styles.abas}>
+                    {(['ideal', 'catalogo', 'novo'] as Aba[]).map((a) => (
+                        <TouchableOpacity key={a} style={[styles.aba, aba === a && styles.abaAtiva]} onPress={() => setAba(a)}>
+                            <Text style={[styles.txtAba, aba === a && styles.txtAbaAtiva]}>
+                                {a === 'ideal' ? 'Estoque ideal' : a === 'catalogo' ? 'Catálogo' : 'Novo'}
+                            </Text>
+                        </TouchableOpacity>
+                    ))}
+                </View>
+            )}
+
+            {aba !== 'novo' && (
             <View style={styles.boxBusca}>
                 <Feather name="search" size={16} color="#888" style={{ marginRight: 8 }} />
                 <TextInput
@@ -178,6 +207,7 @@ export default function ProdutosScreen() {
                     </TouchableOpacity>
                 )}
             </View>
+            )}
 
             {loading && modelos.length === 0 ? (
                 <View style={styles.centerContainer}>
@@ -187,9 +217,30 @@ export default function ProdutosScreen() {
                 <View style={styles.centerContainer}>
                     <Text style={styles.errorText}>{error}</Text>
                 </View>
+            ) : aba === 'catalogo' ? (
+                <CatalogoProdutos
+                    modelos={filtrados}
+                    categorias={categorias}
+                    grades={grades}
+                    carregando={loading}
+                    onRecarregar={carregar}
+                />
+            ) : aba === 'novo' ? (
+                <NovoProduto
+                    categorias={categorias}
+                    grades={grades}
+                    cores={cores}
+                    modelos={modelos}
+                    onCorCriada={(nome) => setCores((atual) => [...atual, nome])}
+                    onCriado={async (sku) => {
+                        await carregar();
+                        setBusca(sku);
+                        setAba('catalogo');
+                    }}
+                />
             ) : (
                 <FlatList
-                    data={filtrados}
+                    data={filtradosIdeal}
                     keyExtractor={(m) => m.sku}
                     renderItem={renderModelo}
                     contentContainerStyle={styles.listContainer}
@@ -270,6 +321,13 @@ const styles = StyleSheet.create({
     txtVoltar: { color: '#050505', fontSize: 16, fontWeight: '500' },
     titulo: { fontSize: 24, fontWeight: 'bold', color: '#333' },
     subtitulo: { fontSize: 13, color: '#777', marginTop: 2, marginBottom: 12 },
+
+    // Abas (iguais às de Vendas, Histórico de OPs e Funcionários)
+    abas: { flexDirection: 'row', backgroundColor: '#E9E9EE', borderRadius: 10, padding: 3, marginBottom: 12 },
+    aba: { flex: 1, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 9, borderRadius: 8 },
+    abaAtiva: { backgroundColor: '#FFF', elevation: 1, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 2, shadowOffset: { width: 0, height: 1 } },
+    txtAba: { fontSize: 13, fontWeight: '600', color: '#666' },
+    txtAbaAtiva: { color: '#121212' },
 
     boxBusca: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFF', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1, borderColor: '#E5E5EA', marginBottom: 12 },
     inputBusca: { flex: 1, fontSize: 14, color: '#222', paddingVertical: 2 },

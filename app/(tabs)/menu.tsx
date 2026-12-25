@@ -3,13 +3,14 @@ import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { getUsuarioLogado } from '@/services/api';
+import { temAcessoTotal } from '@/utils/papeis';
 
 export default function MenuGeralScreen() {
-    // O card de Vendas (histórico + Mercado Livre) só aparece para o dono
+    // O card de Vendas (histórico + Mercado Livre) só aparece para o dono e administradores
     const [ehDono, setEhDono] = useState(false);
 
     useEffect(() => {
-        getUsuarioLogado().then((usuario) => setEhDono(usuario?.papel === 'dono'));
+        getUsuarioLogado().then((usuario) => setEhDono(temAcessoTotal(usuario?.papel)));
     }, []);
 
     return (
@@ -26,7 +27,7 @@ export default function MenuGeralScreen() {
                     <Text style={styles.cardSub}>Lotes antigos e finalizados</Text>
                 </TouchableOpacity>
 
-                {/* 📦 Vendas — só para o dono */}
+                {/* 📦 Vendas — só dono e administradores */}
                 {ehDono && (
                     <TouchableOpacity style={styles.cardMenu} onPress={() => router.push('/vendas')}>
                         <View style={styles.containerIcone}>
@@ -46,6 +47,17 @@ export default function MenuGeralScreen() {
                     <Text style={styles.cardTitulo}>Produtos</Text>
                     <Text style={styles.cardSub}>Editar produtos e estoque ideal</Text>
                 </TouchableOpacity>
+
+                {/* 👥 Funcionários — só dono e administradores */}
+                {ehDono && (
+                    <TouchableOpacity style={styles.cardMenu} onPress={() => router.push('/funcionarios')}>
+                        <View style={styles.containerIcone}>
+                            <Ionicons name="people-outline" size={32} color="#b1853a" />
+                        </View>
+                        <Text style={styles.cardTitulo}>Funcionários</Text>
+                        <Text style={styles.cardSub}>Criar e gerenciar usuários</Text>
+                    </TouchableOpacity>
+                )}
             </View>
         </ScrollView>
     );

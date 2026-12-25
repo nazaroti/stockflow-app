@@ -1,15 +1,23 @@
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import React from 'react';
-import { Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HapticTab } from '@/components/haptic-tab';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+
+// Espaço entre os nomes das abas e a borda de baixo (ou a barra de gestos do celular)
+const ESPACO_ABAIXO_DOS_NOMES = 10;
+const ALTURA_CONTEUDO_ABAS = 58;
 
 // A verificação de login fica no layout principal (app/_layout.tsx),
 // que protege as abas e também as telas fora delas.
 export default function TabLayout() {
   const colorScheme = useColorScheme();
+  // Altura da barra de gestos / navegação do aparelho (ex.: a barrinha do Galaxy S23).
+  // Somada à barra de abas para os nomes não ficarem embaixo dela.
+  const { bottom: areaSeguraInferior } = useSafeAreaInsets();
+  const espacoInferior = areaSeguraInferior + ESPACO_ABAIXO_DOS_NOMES;
 
   return (
     <Tabs
@@ -24,8 +32,8 @@ export default function TabLayout() {
         },
         tabBarStyle: {
           backgroundColor: colorScheme === 'dark' ? '#121212' : '#ffffff',
-          height: Platform.OS === 'android' ? 65 : 80,
-          paddingBottom: Platform.OS === 'android' ? 10 : 25,
+          height: ALTURA_CONTEUDO_ABAS + espacoInferior,
+          paddingBottom: espacoInferior,
           paddingTop: 8,
           borderTopWidth: 1,
           borderTopColor: colorScheme === 'dark' ? '#222222' : '#E5E5EA',
@@ -38,7 +46,7 @@ export default function TabLayout() {
         options={{
           title: 'Estoque',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "cube" : "cube-outline"} size={24} color={color as string} />
+            <MaterialCommunityIcons name="package-variant-closed" size={26} color={color as string} />
           ),
         }}
       />
@@ -49,7 +57,7 @@ export default function TabLayout() {
         options={{
           title: 'Produção',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "hammer" : "hammer-outline"} size={24} color={color as string} />
+            <Ionicons name={focused ? 'cut' : 'cut-outline'} size={26} color={color as string} />
           ),
         }}
       />
@@ -60,7 +68,7 @@ export default function TabLayout() {
         options={{
           title: 'Menu',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? "grid" : "grid-outline"} size={24} color={color as string} />
+            <Ionicons name="menu" size={26} color={color as string} />
           ),
         }}
       />
