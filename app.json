@@ -48,6 +48,12 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "cdf9d678-3dac-46d9-9ae0-61b61a38652d"
+      }
+    },
+    "owner": "naasomgabri"
   }
 }
